@@ -70,11 +70,19 @@ func Tar(entries []Entry) ([]byte, error) {
 		hs = append(hs, h)
 		added[h.Name] = true
 	}
+	// A link and another entry of its name: one would be dropped, and
+	// which is an accident of order.
+	named := map[string]byte{}
 	for _, e := range entries {
 		h, err := header(e)
 		if err != nil {
 			return nil, err
 		}
+		name := strings.TrimSuffix(h.Name, "/")
+		if was, seen := named[name]; seen && was != h.Typeflag && (was == tar.TypeSymlink || h.Typeflag == tar.TypeSymlink) {
+			return nil, fmt.Errorf("/%s is a symbolic link, and the layer holds another entry there", name)
+		}
+		named[name] = h.Typeflag
 		if _, ok := sources[h.Name]; !ok && h.Typeflag == tar.TypeReg {
 			sources[h.Name] = e.SourcePath
 			if e.Contents != nil {

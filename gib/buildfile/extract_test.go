@@ -330,3 +330,55 @@ func TestALinkAndWhatIsBeneathItInOneLayerAreRefused(t *testing.T) {
 	_, err = layerOf(t, dir, "layers: {entries: [{name: deps, files: [{src: app, dest: /app, preserve: true}, {src: f, dest: /app/node_modules/f}]}]}\n")
 	require.NoError(t, err, "a file beside the link, the control, builds")
 }
+
+func TestAWhiteoutAnywhereInAnArchiveEntrysPathIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	archive(t, dir, "a.tar", false, member{name: "d/.wh.x/f", typeflag: tar.TypeReg, body: "x"})
+	_, err := layerOf(t, dir, "layers: {entries: [{name: app, files: [{src: a.tar, dest: /app, extract: true}]}]}\n")
+	require.ErrorContains(t, err, "whiteout")
+	dir = t.TempDir()
+	archive(t, dir, "a.tar", false, member{name: "d/wh.x/f", typeflag: tar.TypeReg, body: "x"})
+	_, err = layerOf(t, dir, "layers: {entries: [{name: app, files: [{src: a.tar, dest: /app, extract: true}]}]}\n")
+	require.NoError(t, err, "a name that only resembles one, the control, is taken")
+}
+
+func TestAnArchiveEntryBeneathAFileItHoldsIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	archive(t, dir, "a.tar", false, member{name: "f", typeflag: tar.TypeReg, body: "x"}, member{name: "f/g", typeflag: tar.TypeReg, body: "y"})
+	_, err := layerOf(t, dir, "layers: {entries: [{name: app, files: [{src: a.tar, dest: /app, extract: true}]}]}\n")
+	require.ErrorContains(t, err, "beneath a file")
+}
+
+func TestALinkAndAnotherEntryOfItsNameInOneLayerAreRefused(t *testing.T) {
+	dir := linked(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("f"), 0o644))
+	_, err := layerOf(t, dir, "layers: {entries: [{name: deps, files: [{src: f, dest: /app/node_modules/@internal/gone}, {src: app, dest: /app, preserve: true}]}]}\n")
+	require.ErrorContains(t, err, "app/node_modules/@internal/gone")
+}
+
+func TestAnArchiveTooLargeToUnpackIsRefused(t *testing.T) {
+	defer func(was int64) { unpackedLimit = was }(unpackedLimit)
+	unpackedLimit = 3
+	dir := t.TempDir()
+	archive(t, dir, "a.tar", false, member{name: "f", typeflag: tar.TypeReg, body: "four"})
+	_, err := layerOf(t, dir, "layers: {entries: [{name: app, files: [{src: a.tar, dest: /app, extract: true}]}]}\n")
+	require.ErrorContains(t, err, "more than")
+	unpackedLimit = 4
+	_, err = layerOf(t, dir, "layers: {entries: [{name: app, files: [{src: a.tar, dest: /app, extract: true}]}]}\n")
+	require.NoError(t, err, "an archive within the limit, the control, is unpacked")
+}
+
+func TestARunnableFileOfAPreservedCopyIs0755(t *testing.T) {
+	dir := linked(t)
+	b, err := layerOf(t, dir, "layers: {entries: [{name: deps, properties: {filePermissions: '600'}, files: [{src: app, dest: /app, preserve: true}]}]}\n")
+	require.NoError(t, err)
+	assert.Equal(t, int64(0o100755), b.headers["app/node_modules/dep/bin/cli.js"].Mode)
+	assert.Equal(t, int64(0o100600), b.headers["app/node_modules/dep/index.js"].Mode, "a file that is not runnable takes the copy's permissions")
+}
+
+func TestAPreservedCopyOfALinkIsRefused(t *testing.T) {
+	dir := linked(t)
+	require.NoError(t, os.Symlink("app", filepath.Join(dir, "through")))
+	_, err := layerOf(t, dir, "layers: {entries: [{name: deps, files: [{src: through, dest: /app, preserve: true}]}]}\n")
+	require.ErrorContains(t, err, "symbolic link")
+}

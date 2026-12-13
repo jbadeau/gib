@@ -193,6 +193,11 @@ func buildLayer(entry LayerEntrySpec, layerProps resolvedProperties, contextDir 
 		}
 		dest = path.Clean(dest)
 		notFile := fmt.Errorf("cannot create FileLayers from non-file, non-directory: %s", src)
+		if copySpec.Preserve {
+			if li, err := os.Lstat(src); err == nil && li.Mode()&fs.ModeSymlink != 0 {
+				return l, fmt.Errorf("a preserved copy directive's src must not be a symbolic link: %s", src)
+			}
+		}
 		fi, err := os.Stat(src)
 		if copySpec.Extract {
 			if len(copySpec.Includes)+len(copySpec.Excludes) > 0 {

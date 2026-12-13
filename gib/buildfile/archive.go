@@ -58,6 +58,7 @@ func unpack(src, dest string, props resolvedProperties) ([]gib.FileEntry, error)
 		return gib.FileEntry{DestinationPath: at(rel), ModificationTime: props.timestamp, Ownership: props.ownership()}
 	}
 	var entries []gib.FileEntry
+	var unpacked int64
 	kinds := map[string]byte{}
 	tr := tar.NewReader(r)
 	for {
@@ -75,8 +76,10 @@ func unpack(src, dest string, props resolvedProperties) ([]gib.FileEntry, error)
 		if !ok {
 			return nil, refused(h.Name, "which leaves the copy's dest")
 		}
-		if strings.HasPrefix(path.Base(rel), ".wh.") {
-			return nil, refused(h.Name, "a whiteout, which a layer reads as a deletion")
+		for _, part := range strings.Split(rel, "/") {
+			if strings.HasPrefix(part, ".wh.") {
+				return nil, refused(h.Name, "a whiteout, which a layer reads as a deletion")
+			}
 		}
 		if _, twice := kinds[rel]; twice {
 			return nil, refused(h.Name, "a path the archive names twice")
@@ -89,7 +92,10 @@ func unpack(src, dest string, props resolvedProperties) ([]gib.FileEntry, error)
 			if rel == "" {
 				return nil, refused(h.Name, "a file at the copy's dest")
 			}
-			body, err := io.ReadAll(tr)
+			if unpacked += h.Size; unpacked > unpackedLimit {
+				return nil, fmt.Errorf("the archive %s holds more than %d bytes unpacked", src, unpackedLimit)
+			}
+			body, err := io.ReadAll(io.LimitReader(tr, h.Size))
 			if err != nil {
 				return nil, fmt.Errorf("reading %q of %s: %w", h.Name, src, err)
 			}
@@ -113,8 +119,11 @@ func unpack(src, dest string, props resolvedProperties) ([]gib.FileEntry, error)
 	}
 	for rel := range kinds {
 		for above := path.Dir(rel); above != "."; above = path.Dir(above) {
-			if kinds[above] == tar.TypeSymlink {
+			switch kind, there := kinds[above]; {
+			case kind == tar.TypeSymlink:
 				return nil, refused(rel, "beneath a symbolic link the archive holds")
+			case there && kind != tar.TypeDir:
+				return nil, refused(rel, "beneath a file the archive holds")
 			}
 			if _, there := kinds[above]; !there {
 				d := entry(above)
@@ -135,6 +144,11 @@ func unpack(src, dest string, props resolvedProperties) ([]gib.FileEntry, error)
 	return entries, nil
 }
 
+// unpackedLimit is the most bytes the files of one archive may hold,
+// unpacked: what is unpacked is held in memory until its layer is
+// written, and an archive may say far more than it weighs.
+var unpackedLimit int64 = 4 << 30
+
 // within is a name of an archive as a path beneath where it is
 // unpacked, "" for its root, and false where it leaves it.
 func within(name string) (string, bool) {
@@ -151,11 +165,11 @@ func within(name string) (string, bool) {
 	return c, true
 }
 
-// executable is perm, made runnable by whoever may read it where mode
-// says the file may be run: a copy that keeps whether a file runs.
+// executable is 0755 where mode says the file may be run, and perm
+// otherwise: a copy that keeps whether a file runs.
 func executable(perm fs.FileMode, mode int64) fs.FileMode {
 	if mode&0o111 != 0 {
-		perm |= (perm & 0o444) >> 2
+		return 0o755
 	}
 	return perm
 }
