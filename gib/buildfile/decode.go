@@ -54,6 +54,20 @@ func mismatch(want string, n *yaml.Node) error {
 	return fmt.Errorf("expected %s, got %s", want, kindOf(n))
 }
 
+// boolean reads a boolean property, true or false as YAML writes one:
+// false when null.
+func boolean(n *yaml.Node) (bool, error) {
+	n = resolved(n)
+	if isNull(n) {
+		return false, nil
+	}
+	var b bool
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!bool" || n.Decode(&b) != nil {
+		return false, fmt.Errorf("expected a boolean, got %s", kindOf(n))
+	}
+	return b, nil
+}
+
 // str reads a string property: nil when null.
 func str(n *yaml.Node) (*string, error) {
 	n = resolved(n)

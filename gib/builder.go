@@ -225,18 +225,7 @@ func (b *ContainerBuilder) Containerize(ctx context.Context, target *Containeriz
 		}
 		b.emitProgress(PhaseBuildingLayer, fmt.Sprintf("Building layer %s...", fel.Name))
 		log.log(LevelProgress, "Building %s layer...", fel.Name)
-		// Convert FileEntry -> layer.Entry
-		entries := make([]layer.Entry, len(fel.Entries))
-		for i, e := range fel.Entries {
-			entries[i] = layer.Entry{
-				SourcePath:       e.SourcePath,
-				DestinationPath:  e.DestinationPath,
-				Permissions:      e.Permissions,
-				ModificationTime: e.ModificationTime,
-				Ownership:        e.Ownership,
-			}
-		}
-		l, err := layer.BuildReproducibleLayer(entries)
+		l, err := layer.BuildReproducibleLayer(fel.layerEntries())
 		if err != nil {
 			return nil, &BuildError{Message: fmt.Sprintf("building layer %q", fel.Name), Cause: err}
 		}

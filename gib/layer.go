@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/jbadeau/gib/internal/layer"
 )
 
 // FileEntry represents a single file to add to a layer.
@@ -21,6 +23,13 @@ type FileEntry struct {
 	ModificationTime time.Time
 	// Ownership is the user:group ownership string (e.g., "0:0").
 	Ownership string
+	// LinkTarget, where set, makes the entry a symbolic link to it, as
+	// written; SourcePath is not read.
+	LinkTarget string
+	// Contents, where not nil, are the bytes of a file, and Directory,
+	// where set, makes a directory: either way SourcePath is not read.
+	Contents  []byte
+	Directory bool
 }
 
 // FileEntriesLayer represents a named layer consisting of file entries.
@@ -143,4 +152,27 @@ func (b *FileEntriesLayerBuilder) Build() (FileEntriesLayer, error) {
 		Name:    b.name,
 		Entries: sorted,
 	}, nil
+}
+
+// layerEntries are the layer's entries as the layer is written of them.
+func (l FileEntriesLayer) layerEntries() []layer.Entry {
+	entries := make([]layer.Entry, len(l.Entries))
+	for i, e := range l.Entries {
+		entries[i] = layer.Entry{
+			SourcePath:       e.SourcePath,
+			DestinationPath:  e.DestinationPath,
+			Permissions:      e.Permissions,
+			ModificationTime: e.ModificationTime,
+			Ownership:        e.Ownership,
+			LinkTarget:       e.LinkTarget,
+			Contents:         e.Contents,
+			Directory:        e.Directory,
+		}
+	}
+	return entries
+}
+
+// Tar is the layer, uncompressed, as an image holds it.
+func (l FileEntriesLayer) Tar() ([]byte, error) {
+	return layer.Tar(l.layerEntries())
 }

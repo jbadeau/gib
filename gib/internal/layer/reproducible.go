@@ -28,6 +28,12 @@ type Entry struct {
 	Permissions      fs.FileMode
 	ModificationTime time.Time
 	Ownership        string // "<user>:<group>", each a number or a name
+	// LinkTarget, where set, makes the entry a symbolic link to it, as
+	// written. Contents, where not nil, are a file's bytes, and
+	// Directory makes a directory. Any of them leaves SourcePath unread.
+	LinkTarget string
+	Contents   []byte
+	Directory  bool
 }
 
 // parentTime is when a directory the layer adds above its entries was
@@ -51,6 +57,7 @@ func BuildReproducibleLayer(entries []Entry) (v1.Layer, error) {
 func Tar(entries []Entry) ([]byte, error) {
 	var hs []*tar.Header
 	sources := map[string]string{}
+	contents := map[string][]byte{}
 	added := map[string]bool{}
 	var add func(h *tar.Header)
 	add = func(h *tar.Header) {
@@ -70,10 +77,16 @@ func Tar(entries []Entry) ([]byte, error) {
 		}
 		if _, ok := sources[h.Name]; !ok && h.Typeflag == tar.TypeReg {
 			sources[h.Name] = e.SourcePath
+			if e.Contents != nil {
+				contents[h.Name] = e.Contents
+			}
 		}
 		add(h)
 	}
 	sort.Slice(hs, func(i, j int) bool { return hs[i].Name < hs[j].Name })
+	if err := linksStandAlone(hs); err != nil {
+		return nil, err
+	}
 
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
@@ -82,6 +95,12 @@ func Tar(entries []Entry) ([]byte, error) {
 			return nil, err
 		}
 		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		if data, ok := contents[h.Name]; ok {
+			if _, err := tw.Write(data); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		f, err := os.Open(sources[h.Name])
@@ -103,24 +122,65 @@ func Tar(entries []Entry) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// linksStandAlone refuses a layer that holds a symbolic link and,
+// beneath it or at its name, anything else: unpacked, the one would
+// write through or over the other.
+func linksStandAlone(hs []*tar.Header) error {
+	links := map[string]bool{}
+	for _, h := range hs {
+		if h.Typeflag == tar.TypeSymlink {
+			links[h.Name] = true
+		}
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	for _, h := range hs {
+		name := strings.TrimSuffix(h.Name, "/")
+		if h.Typeflag != tar.TypeSymlink && links[name] {
+			return fmt.Errorf("/%s is a symbolic link, and the layer holds another entry there", name)
+		}
+		for at := path.Dir(name); at != "."; at = path.Dir(at) {
+			if links[at] {
+				return fmt.Errorf("/%s is a symbolic link, and the layer holds /%s beneath it", at, name)
+			}
+		}
+	}
+	return nil
+}
+
 // The file type bits a tar mode carries, as Jib writes them.
 const (
 	dirBits  = 0o40000
 	fileBits = 0o100000
+	linkBits = 0o120000
 )
 
 // header is the tar header of an entry: named relative to the root, a
 // directory's name ending in a slash, the source followed through a
 // symbolic link, and anything neither a file nor a directory refused.
 func header(e Entry) (*tar.Header, error) {
-	fi, err := os.Stat(e.SourcePath)
-	if err != nil {
-		return nil, err
-	}
 	h := &tar.Header{
 		Name:    strings.TrimLeft(path.Clean("/"+e.DestinationPath), "/"),
 		ModTime: e.ModificationTime.UTC(),
 		Format:  tar.FormatPAX,
+	}
+	switch {
+	case e.LinkTarget != "":
+		h.Typeflag, h.Mode, h.Linkname = tar.TypeSymlink, linkBits|0o777, e.LinkTarget
+	case e.Contents != nil:
+		h.Typeflag, h.Mode, h.Size = tar.TypeReg, fileBits|int64(e.Permissions.Perm()), int64(len(e.Contents))
+	case e.Directory:
+		h.Typeflag, h.Mode = tar.TypeDir, dirBits|int64(e.Permissions.Perm())
+		h.Name += "/"
+	}
+	if h.Typeflag != 0 {
+		owner(h, e.Ownership)
+		return h, nil
+	}
+	fi, err := os.Stat(e.SourcePath)
+	if err != nil {
+		return nil, err
 	}
 	switch {
 	case fi.IsDir():

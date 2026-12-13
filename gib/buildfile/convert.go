@@ -194,6 +194,20 @@ func buildLayer(entry LayerEntrySpec, layerProps resolvedProperties, contextDir 
 		dest = path.Clean(dest)
 		notFile := fmt.Errorf("cannot create FileLayers from non-file, non-directory: %s", src)
 		fi, err := os.Stat(src)
+		if copySpec.Extract {
+			if len(copySpec.Includes)+len(copySpec.Excludes) > 0 {
+				return l, fmt.Errorf("cannot apply includes/excludes on an archive copy directive: %s", src)
+			}
+			if err != nil || !fi.Mode().IsRegular() {
+				return l, fmt.Errorf("an archive copy directive's src must be a file, a tar archive: %s", src)
+			}
+			entries, err := unpack(src, dest, props)
+			if err != nil {
+				return l, err
+			}
+			l.Entries = append(l.Entries, entries...)
+			continue
+		}
 		switch {
 		case err != nil || !fi.IsDir() && !fi.Mode().IsRegular():
 			return l, notFile
@@ -204,7 +218,11 @@ func buildLayer(entry LayerEntrySpec, layerProps resolvedProperties, contextDir 
 			if strings.HasSuffix(copySpec.Dest, "/") {
 				dest = path.Join(dest, path.Base(src))
 			}
-			add(src, dest, props.filePermissions)
+			perm := props.filePermissions
+			if copySpec.Preserve {
+				perm = executable(perm, int64(fi.Mode()))
+			}
+			add(src, dest, perm)
 			continue
 		}
 
@@ -227,9 +245,38 @@ func buildLayer(entry LayerEntrySpec, layerProps resolvedProperties, contextDir 
 			return path.Join(dest, strings.TrimPrefix(p, src+"/"))
 		}
 		added := map[string]bool{}
+		// A file or a link brings every directory between it and the
+		// source not yet added, nearest first.
+		parents := func(p string) {
+			for parent := javaParent(p); !added[parent]; parent = javaParent(parent) {
+				add(parent, target(parent), props.directoryPermissions)
+				added[parent] = true
+				if parent == src {
+					break
+				}
+			}
+		}
 		for _, p := range paths {
 			if anyMatch(excludes, p) || len(includes) > 0 && !anyMatch(includes, p) {
 				continue
+			}
+			// A preserved copy keeps a link beneath its source as the
+			// link it is, as Docker's COPY does, where Jib follows it.
+			if copySpec.Preserve && p != src {
+				if li, err := os.Lstat(p); err == nil && li.Mode()&fs.ModeSymlink != 0 {
+					to, err := os.Readlink(p)
+					if err != nil {
+						return l, err
+					}
+					parents(p)
+					l.Entries = append(l.Entries, gib.FileEntry{
+						DestinationPath:  target(p),
+						ModificationTime: props.timestamp,
+						Ownership:        props.ownership(),
+						LinkTarget:       to,
+					})
+					continue
+				}
 			}
 			fi, err := os.Stat(p)
 			if err != nil || !fi.IsDir() && !fi.Mode().IsRegular() {
@@ -240,16 +287,12 @@ func buildLayer(entry LayerEntrySpec, layerProps resolvedProperties, contextDir 
 				add(p, target(p), props.directoryPermissions)
 				continue
 			}
-			// A file brings every directory between it and the source
-			// not yet added, nearest first.
-			for parent := javaParent(p); !added[parent]; parent = javaParent(parent) {
-				add(parent, target(parent), props.directoryPermissions)
-				added[parent] = true
-				if parent == src {
-					break
-				}
+			parents(p)
+			perm := props.filePermissions
+			if copySpec.Preserve {
+				perm = executable(perm, int64(fi.Mode()))
 			}
-			add(p, target(p), props.filePermissions)
+			add(p, target(p), perm)
 		}
 	}
 	return l, nil

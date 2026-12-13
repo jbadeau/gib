@@ -140,6 +140,47 @@ layers:
           dest: /app
 ```
 
+### Beyond Jib: `extract` and `preserve`
+
+Two keys of a copy are gib's, not Jib's; a build file that uses either
+is not read by Jib. Without them a copy is Jib's, byte for byte.
+
+```yaml
+layers:
+  entries:
+    - name: dependencies
+      files:
+        - src: dist-app/node_modules
+          dest: /app/node_modules
+          preserve: true
+    - name: app
+      files:
+        - src: dist/bundle.tar.gz
+          dest: /app
+          extract: true
+```
+
+- `extract: true` unpacks the tar archive `src` names, gzipped or not as
+  its bytes say, at `dest`, as Docker's `ADD` unpacks a local archive.
+  Each entry takes the copy's properties, as a file a copy walks does:
+  the archive's own modes, owners and times are not kept, except that a
+  file that may be run stays runnable, and a symbolic link stays the link
+  it is. The archive's root (`./`) is `dest` itself. Refused, by the
+  entry's name: an entry that leaves `dest` (absolute, or through `..`);
+  a hard link, device or FIFO; a whiteout (`.wh.*`); a path the archive
+  names twice; an entry beneath a link it holds; and an archive of
+  nothing. `src` must be a file, and `includes` and `excludes` do not
+  apply.
+- `preserve: true` copies a directory as Docker's `COPY` does: a symbolic
+  link beneath `src` is kept as the link it is, its target as written,
+  where Jib follows it (a link to a directory becoming an empty one, a
+  link to a file its content, a link to nothing refused). A file that may
+  be run stays runnable: the copy's `filePermissions`, with execute where
+  read is given. `src` itself is followed, as Docker follows it.
+
+A layer that holds a symbolic link and anything else at its path or
+beneath it is refused.
+
 ## CLI Reference
 
 ```
