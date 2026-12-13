@@ -394,12 +394,16 @@ func copySpec(n *yaml.Node) (CopyDirective, error) {
 	var includes, excludes []*string
 	var ignored bool
 	var props *FilePropertiesSpec
+	var extract, preserve bool
 	_, err := object(n, "CopySpec",
 		prop{"src", true, setStr(&src)},
 		prop{"dest", true, setStr(&dest)},
 		prop{"includes", false, setStrs(&includes, &ignored)},
 		prop{"excludes", false, setStrs(&excludes, &ignored)},
 		prop{"properties", false, func(v *yaml.Node) (err error) { props, err = fileProperties(v); return }},
+		// gib's own, which Jib refuses as fields it does not know.
+		prop{"extract", false, func(v *yaml.Node) (err error) { extract, err = boolean(v); return }},
+		prop{"preserve", false, func(v *yaml.Node) (err error) { preserve, err = boolean(v); return }},
 	)
 	if err == nil {
 		err = first(notNullNotEmpty(src, "src"), notNullNotEmpty(dest, "dest"),
@@ -412,7 +416,7 @@ func copySpec(n *yaml.Node) (CopyDirective, error) {
 	if err != nil {
 		return CopyDirective{}, err
 	}
-	return CopyDirective{Src: *src, Dest: *dest, Includes: vals(includes, true), Excludes: vals(excludes, true), Properties: props}, nil
+	return CopyDirective{Src: *src, Dest: *dest, Includes: vals(includes, true), Excludes: vals(excludes, true), Properties: props, Extract: extract, Preserve: preserve}, nil
 }
 
 var octal = regexp.MustCompile(`^[0-7][0-7][0-7]$`)

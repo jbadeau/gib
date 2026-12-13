@@ -48,13 +48,18 @@ type LayerEntrySpec struct {
 	MediaType  string
 }
 
-// CopyDirective specifies files to copy into a layer.
+// CopyDirective specifies files to copy into a layer. Extract and
+// Preserve are gib's, not Jib's: Extract unpacks the archive Src names
+// at Dest, as Docker's ADD does; Preserve copies a directory as Docker's
+// COPY does, its symbolic links as links and its executables executable.
 type CopyDirective struct {
 	Src        string
 	Dest       string
 	Excludes   []string
 	Includes   []string
 	Properties *FilePropertiesSpec
+	Extract    bool
+	Preserve   bool
 }
 
 // FilePropertiesSpec specifies file properties.
