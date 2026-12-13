@@ -164,21 +164,22 @@ layers:
   its bytes say, at `dest`, as Docker's `ADD` unpacks a local archive.
   Each entry takes the copy's properties, as a file a copy walks does:
   the archive's own modes, owners and times are not kept, except that a
-  file that may be run stays runnable, and a symbolic link stays the link
-  it is. The archive's root (`./`) is `dest` itself. Refused, by the
+  file that may be run is 0755, and a symbolic link stays the link it is. The archive's root (`./`) is `dest` itself. Refused, by the
   entry's name: an entry that leaves `dest` (absolute, or through `..`);
-  a hard link, device or FIFO; a whiteout (`.wh.*`); a path the archive
-  names twice; an entry beneath a link it holds; and an archive of
-  nothing. `src` must be a file, and `includes` and `excludes` do not
+  a hard link, device or FIFO; a whiteout (`.wh.*`, anywhere in its
+  path); a path the archive names twice; an entry beneath a link or a
+  file it holds; an archive of nothing; and one whose files hold more
+  than 4 GiB unpacked, which is held in memory until its layer is
+  written. `src` must be a file, and `includes` and `excludes` do not
   apply.
 - `preserve: true` copies a directory as Docker's `COPY` does: a symbolic
   link beneath `src` is kept as the link it is, its target as written,
   where Jib follows it (a link to a directory becoming an empty one, a
   link to a file its content, a link to nothing refused). A file that may
-  be run stays runnable: the copy's `filePermissions`, with execute where
-  read is given. `src` itself is followed, as Docker follows it.
+  be run is 0755; any other takes the copy's `filePermissions`. A `src`
+  that is itself a symbolic link is refused.
 
-A layer that holds a symbolic link and anything else at its path or
+A layer that holds a symbolic link and any other entry at its path or
 beneath it is refused.
 
 ## CLI Reference
