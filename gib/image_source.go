@@ -156,9 +156,14 @@ func (s *registrySource) resolve(ctx context.Context, platforms []v1.Platform, s
 	log := settings.log
 	log.log(LevelProgress, "Getting manifest for base image %s...", ref)
 
+	// What registries.conf blocks is refused before any mirror is tried.
+	sources, err := pullSources(ref.containers())
+	if err != nil {
+		return nil, err
+	}
 	desc, err := s.fromMirrors(ctx, ref, settings)
 	if desc == nil {
-		desc, err = s.fromSources(ctx, ref, settings)
+		desc, err = s.fromSources(ctx, ref, sources, settings)
 	}
 	if err != nil {
 		return nil, err
@@ -209,14 +214,13 @@ func fromMirror(ctx context.Context, at string, ref reference, settings registry
 // fromSources is the base image's manifest from the first mirror
 // registries.conf names that has it, without credentials, else from its
 // registry, where registries.conf puts it: without credentials first,
-// and only when that is refused, with them.
-func (s *registrySource) fromSources(ctx context.Context, ref reference, settings registrySettings) (*remote.Descriptor, error) {
-	sources, err := pullSources(ref.containers())
-	if err != nil {
-		return nil, err
-	}
+// and only when that is refused, with them. The credentials given for
+// the base image are its registry's, and are not sent to another
+// registries.conf puts in its place, which is asked with what is found
+// for it alone.
+func (s *registrySource) fromSources(ctx context.Context, ref reference, sources []pullSource, settings registrySettings) (*remote.Descriptor, error) {
 	for _, src := range sources {
-		at, err := parseReference(src.ref)
+		at, err := src.at()
 		if err != nil {
 			return nil, err
 		}
@@ -232,8 +236,11 @@ func (s *registrySource) fromSources(ctx context.Context, ref reference, setting
 		desc, err := get(ctx, at, in, remote.WithAuth(authn.Anonymous))
 		if unauthorized(err) {
 			in.log.log(LevelLifecycle, "The base image requires auth. Trying again for %s...", at)
-			auth := remote.WithAuthFromKeychain(s.creds.keychain(at, in.log))
-			desc, err = get(ctx, at, in, auth)
+			creds := s.creds
+			if at.registry != ref.registry {
+				creds = credentials{}
+			}
+			desc, err = get(ctx, at, in, remote.WithAuthFromKeychain(creds.keychain(at, in.log)))
 		}
 		return desc, err
 	}

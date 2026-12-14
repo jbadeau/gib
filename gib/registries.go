@@ -1,6 +1,7 @@
 package gib
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -16,6 +17,9 @@ type pullSource struct {
 	ref string
 	// mirror is whether this is a mirror, tried before the registry.
 	mirror bool
+	// configured is whether registries.conf says this place: it is then
+	// reached as registries.conf says, over TLS unless it is insecure.
+	configured bool
 	// insecure is whether the place may be reached over plain HTTP, or
 	// over TLS it does not verify.
 	insecure bool
@@ -41,14 +45,16 @@ func (e *BlockedRegistryError) Error() string {
 // (/etc/containers/registries.conf), with their registries.conf.d
 // drop-ins. The mirrors of the registry the image is of come first, then
 // the registry, each at its location; a registry registries.conf does not
-// name is pulled from as written.
+// name is pulled from as written. A registry registries.conf blocks is
+// refused, and a place it blocks is passed over, as containers/image
+// refuses to reach it.
 //
 // The reference is read as gib reads it, and the image is the same
 // wherever it is pulled from: a name with no registry is Docker Hub's,
 // as Docker and Jib read it, and never one registries.conf's
 // unqualified-search-registries or short-name aliases make of it. Where
-// the image is named by its digest, whatever a mirror answers is held to
-// that digest.
+// the image is named by its digest, every place names it by that digest,
+// and whatever a place answers is held to it.
 func pullSources(ref string) ([]pullSource, error) {
 	named, err := dockerref.ParseNormalizedNamed(ref)
 	if err != nil {
@@ -70,16 +76,58 @@ func pullSources(ref string) ([]pullSource, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading registries.conf: %w", err)
 	}
-	out := make([]pullSource, 0, len(sources))
+	digested, _ := named.(dockerref.Canonical)
+	var out []pullSource
+	var blocked error
 	for i, s := range sources {
+		if digested != nil {
+			at, ok := s.Reference.(dockerref.Canonical)
+			if !ok || at.Digest() != digested.Digest() {
+				return nil, fmt.Errorf("reading registries.conf: %s names %s by another digest than its own", s.Reference.Name(), named.Name())
+			}
+		}
+		// A place is reached as containers/image reaches it: not where
+		// registries.conf blocks it.
+		there, err := sysregistriesv2.FindRegistry(nil, s.Reference.String())
+		if err != nil {
+			return nil, fmt.Errorf("reading registries.conf: %w", err)
+		}
+		if there != nil && there.Blocked {
+			blocked = errors.Join(blocked, &BlockedRegistryError{Registry: there.Prefix})
+			continue
+		}
 		out = append(out, pullSource{
-			ref:       s.Reference.String(),
-			mirror:    i < len(sources)-1,
-			insecure:  s.Endpoint.Insecure,
-			namespace: s.Endpoint.NamespaceProxy,
+			ref:        s.Reference.String(),
+			mirror:     i < len(sources)-1,
+			configured: true,
+			insecure:   s.Endpoint.Insecure,
+			namespace:  s.Endpoint.NamespaceProxy,
 		})
 	}
+	if len(out) == 0 {
+		return nil, blocked
+	}
 	return out, nil
+}
+
+// at is the reference src names, as gib reads one, its repository kept
+// as registries.conf wrote it.
+func (src pullSource) at() (reference, error) {
+	named, err := dockerref.ParseNamed(src.ref)
+	if err != nil {
+		return reference{}, &InvalidReferenceError{src.ref}
+	}
+	r := reference{registry: dockerref.Domain(named), repository: dockerref.Path(named)}
+	if r.registry == "docker.io" {
+		r.registry = dockerHub
+	}
+	if t, ok := named.(dockerref.Tagged); ok {
+		r.tag = t.Tag()
+	}
+	if d, ok := named.(dockerref.Digested); ok {
+		r.digest = d.Digest().String()
+	}
+	return r, nil
 }
 
 // namespaced asks a namespace proxy at host for the registry ns, as the
@@ -99,4 +147,17 @@ func (n namespaced) RoundTrip(req *http.Request) (*http.Response, error) {
 		req.URL.RawQuery = q.Encode()
 	}
 	return n.next.RoundTrip(req)
+}
+
+// secure refuses plain HTTP, which go-containerregistry would otherwise
+// use for a registry on the loopback or a private address: a place
+// registries.conf says is not insecure is reached over TLS alone, as
+// containers/image reaches it.
+type secure struct{ next http.RoundTripper }
+
+func (s secure) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme == "http" {
+		return nil, &InsecureRegistryError{URL: req.URL.String(), Cause: errors.New("registries.conf does not say the registry is insecure")}
+	}
+	return s.next.RoundTrip(req)
 }

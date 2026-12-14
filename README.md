@@ -215,7 +215,9 @@ location = "mirror.example.com/dockerhub"
 ```
 
 Each mirror of the image's registry is tried in order, then the registry
-at its `location`; a registry that says `blocked` is refused.
+at its `location`; a registry that says `blocked` is refused, before any
+mirror, and a mirror or location it blocks is passed over. A place
+registries.conf names is reached over TLS unless it says `insecure`.
 `mirror-by-digest-only`, `pull-from-mirror`, `insecure` and
 `namespace-proxy` are read as containers/image reads them. An image named
 by its digest is held to that digest wherever it comes from. A name with
@@ -223,8 +225,11 @@ no registry is Docker Hub's, as Docker and Jib read it:
 `unqualified-search-registries` and short-name aliases are not read, so a
 name always means one image. A mirror is asked without credentials by
 `gib build`, as Jib asks its mirrors, and with those of the default
-keychain by `gib pull`, as crane asks. Once a place has answered the
-image's manifest, its layers are pulled from that place too.
+keychain by `gib pull`, as crane asks; the credentials given for a base
+image are sent to its registry alone, never to a `location` that stands
+in for it. Once a place has answered the image's manifest, its layers are
+pulled from that place too; `gib pull` takes an image named by its digest
+from the next place where one fails to give the rest of it.
 
 ## CLI Reference
 

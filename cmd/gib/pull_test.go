@@ -35,7 +35,7 @@ func TestPullCmd_WritesWhatCranePullWritesThroughAMirror(t *testing.T) {
 	ref := host(origin) + "/acme/base@" + d.String()
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "registries.conf")
-	require.NoError(t, os.WriteFile(conf, []byte("[[registry]]\nlocation = \""+host(origin)+"\"\n[[registry.mirror]]\nlocation = \""+host(mirror)+"\"\n"), 0o600))
+	require.NoError(t, os.WriteFile(conf, []byte("[[registry]]\nlocation = \""+host(origin)+"\"\ninsecure = true\n[[registry.mirror]]\nlocation = \""+host(mirror)+"\"\ninsecure = true\n"), 0o600))
 	t.Setenv("CONTAINERS_REGISTRIES_CONF", conf)
 	out := filepath.Join(dir, "base.tar")
 

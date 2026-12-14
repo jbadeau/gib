@@ -12,7 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/registry"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -150,21 +152,21 @@ location = "mirror.example/quay-acme"
 	}
 
 	assert.Equal(t, []pullSource{
-		{ref: "mirror.example/dockerhub/library/alpine@" + digest, mirror: true},
-		{ref: "docker.io/library/alpine@" + digest},
+		{ref: "mirror.example/dockerhub/library/alpine@" + digest, mirror: true, configured: true},
+		{ref: "docker.io/library/alpine@" + digest, configured: true},
 	}, refs("alpine@"+digest), "a short name is Docker Hub's, and a tag-only mirror is skipped for a digest")
 	assert.Equal(t, []pullSource{
-		{ref: "mirror.example/dockerhub/library/alpine:3", mirror: true},
-		{ref: "tags.example/dockerhub/library/alpine:3", mirror: true},
-		{ref: "docker.io/library/alpine:3"},
+		{ref: "mirror.example/dockerhub/library/alpine:3", mirror: true, configured: true},
+		{ref: "tags.example/dockerhub/library/alpine:3", mirror: true, configured: true},
+		{ref: "docker.io/library/alpine:3", configured: true},
 	}, refs("docker.io/library/alpine:3"))
 	assert.Equal(t, []pullSource{
-		{ref: "mirror.example/ghcr/acme/app@" + digest, mirror: true, insecure: true, namespace: "ghcr.io"},
-		{ref: "ghcr.io/acme/app@" + digest},
+		{ref: "mirror.example/ghcr/acme/app@" + digest, mirror: true, configured: true, insecure: true, namespace: "ghcr.io"},
+		{ref: "ghcr.io/acme/app@" + digest, configured: true},
 	}, refs("ghcr.io/acme/app@"+digest))
-	assert.Equal(t, []pullSource{{ref: "ghcr.io/acme/app:1"}}, refs("ghcr.io/acme/app:1"),
+	assert.Equal(t, []pullSource{{ref: "ghcr.io/acme/app:1", configured: true}}, refs("ghcr.io/acme/app:1"),
 		"a mirror by digest only is not asked for a tag")
-	assert.Equal(t, []pullSource{{ref: "mirror.example/quay-acme/app:1"}}, refs("quay.io/acme/app:1"),
+	assert.Equal(t, []pullSource{{ref: "mirror.example/quay-acme/app:1", configured: true}}, refs("quay.io/acme/app:1"),
 		"a registry's location stands in for its prefix")
 	assert.Equal(t, []pullSource{{ref: "registry.example/app:1"}}, refs("registry.example/app:1"),
 		"control: a registry registries.conf does not name is pulled from as written")
@@ -182,8 +184,8 @@ func TestPullSources_ReadTheUsersRegistriesConfWhereNoneIsNamed(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []pullSource{
-		{ref: "mirror.example/app:1", mirror: true},
-		{ref: "registry.example/app:1"},
+		{ref: "mirror.example/app:1", mirror: true, configured: true},
+		{ref: "registry.example/app:1", configured: true},
 	}, s)
 }
 
@@ -215,5 +217,75 @@ func TestRegistrySource_AsksANamespaceProxyForTheNamespace(t *testing.T) {
 		v, err := url.ParseQuery(q)
 		require.NoError(t, err)
 		assert.Equal(t, url.Values{"ns": {origin}}, v, "every request of the mirror names the namespace")
+	}
+}
+
+func TestRegistrySource_RefusesABlockedRegistryBeforeAnyMirror(t *testing.T) {
+	isolated(t)
+	origin, mirror := serve(t), serve(t)
+	pushBase(t, mirror+"/acme/base:1")
+	jib := WithRegistryMirrors(origin, mirror)
+
+	_, err := From(origin+"/acme/base:1").Containerize(context.Background(), toTar(t, jib))
+	require.NoError(t, err, "control: Jib's mirror has it")
+
+	registriesConf(t, fmt.Sprintf("[[registry]]\nlocation = %q\nblocked = true\n", origin))
+	_, err = From(origin+"/acme/base:1").Containerize(context.Background(), toTar(t, jib))
+
+	var blocked *BlockedRegistryError
+	assert.ErrorAs(t, err, &blocked)
+}
+
+func TestPullSources_PassOverAPlaceRegistriesConfBlocks(t *testing.T) {
+	isolated(t)
+	conf := `
+[[registry]]
+location = "registry.example"
+[[registry.mirror]]
+location = "blocked.example"
+[[registry.mirror]]
+location = "mirror.example"
+`
+	registriesConf(t, conf)
+	s, err := pullSources("registry.example/app:1")
+	require.NoError(t, err)
+	assert.Len(t, s, 3, "control: nothing is blocked")
+
+	registriesConf(t, conf+"[[registry]]\nlocation = \"blocked.example\"\nblocked = true\n")
+	s, err = pullSources("registry.example/app:1")
+
+	require.NoError(t, err)
+	assert.Equal(t, []pullSource{
+		{ref: "mirror.example/app:1", mirror: true, configured: true},
+		{ref: "registry.example/app:1", configured: true},
+	}, s)
+}
+
+func TestRegistrySource_SendsTheBaseImagesCredentialsToItsRegistryAlone(t *testing.T) {
+	isolated(t)
+	origin := serveWithAuth(t, "u", "p")
+	elsewhere := serveWithAuth(t, "u", "p")
+	auth := remote.WithAuth(&authn.Basic{Username: "u", Password: "p"})
+	pushBase(t, origin+"/acme/base:1", auth)
+	pushBase(t, elsewhere+"/acme/base:1", auth)
+	creds := WithSourceCredential(Credential{"u", "p"}, "--from-username/--from-password")
+	over := toTar(t, WithSendCredentialsOverHTTP(true))
+
+	_, err := From(origin+"/acme/base:1", creds).Containerize(context.Background(), over)
+	require.NoError(t, err, "control: the registry is sent its credentials")
+
+	registriesConf(t, fmt.Sprintf("[[registry]]\nprefix = %q\nlocation = %q\ninsecure = true\n", origin, elsewhere))
+	_, err = From(origin+"/acme/base:1", creds).Containerize(context.Background(), toTar(t, WithSendCredentialsOverHTTP(true)))
+
+	assert.True(t, unauthorized(err), "%v", err)
+}
+
+func TestPullSources_ReadADigestOfSHA384OrSHA512AsCraneDoes(t *testing.T) {
+	isolated(t)
+	registriesConf(t, "[[registry]]\nlocation = \"registry.example\"\n[[registry.mirror]]\nlocation = \"mirror.example\"\n")
+	for _, digest := range []string{"sha384:" + strings.Repeat("ab", 48), "sha512:" + strings.Repeat("ab", 64)} {
+		s, err := pullSources("registry.example/app@" + digest)
+		require.NoError(t, err)
+		assert.Equal(t, "mirror.example/app@"+digest, s[0].ref)
 	}
 }

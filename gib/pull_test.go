@@ -2,6 +2,7 @@ package gib
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -156,4 +157,59 @@ func TestPull_RefusesAPlatformTheIndexDoesNotHold(t *testing.T) {
 	_, err := pulled(t, origin+"/acme/base@"+digest, v1.Platform{OS: "linux", Architecture: "s390x"})
 
 	assert.ErrorContains(t, err, "no child with platform linux/s390x")
+}
+
+// blobless is a registry that holds what is pushed to it and gives no
+// blob back.
+func blobless(t *testing.T) string {
+	t.Helper()
+	reg := registry.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
+			http.NotFound(w, r)
+			return
+		}
+		reg.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://")
+}
+
+func TestPull_TakesAnImageNamedByItsDigestFromTheNextPlaceWhereOneLacksPartOfIt(t *testing.T) {
+	isolated(t)
+	origin, mirror := serve(t), blobless(t)
+	img, err := random.Image(64, 2)
+	require.NoError(t, err)
+	for _, at := range []string{origin, mirror} {
+		r, err := name.ParseReference(at + "/acme/base:1")
+		require.NoError(t, err)
+		require.NoError(t, remote.Write(r, img))
+	}
+	d, err := img.Digest()
+	require.NoError(t, err)
+	registriesConf(t, mirrored(origin, mirror))
+
+	pinned := origin + "/acme/base@" + d.String()
+	got, err := pulled(t, pinned, arm64)
+	require.NoError(t, err)
+	assert.Equal(t, cranePulled(t, pinned, pinned, arm64), got)
+
+	_, err = pulled(t, origin+"/acme/base:1", arm64)
+	assert.Error(t, err, "control: a tag is pulled from the place whose manifest was taken, or not at all")
+}
+
+func TestPull_ReachesAPlaceRegistriesConfDoesNotSayIsInsecureOverTLSAlone(t *testing.T) {
+	isolated(t)
+	origin := serve(t)
+	digest := pushPlatforms(t, origin+"/acme/base:1", arm64)
+	ref := origin + "/acme/base@" + digest
+
+	_, err := pulled(t, ref, arm64)
+	require.NoError(t, err, "control: crane reaches the loopback over plain HTTP where registries.conf says nothing of it")
+
+	registriesConf(t, fmt.Sprintf("[[registry]]\nlocation = %q\n", origin))
+	_, err = pulled(t, ref, arm64)
+
+	var insecure *InsecureRegistryError
+	assert.ErrorAs(t, err, &insecure)
 }
