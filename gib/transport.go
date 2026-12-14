@@ -62,7 +62,13 @@ func newGuard(ref reference, s registrySettings) http.RoundTripper {
 	if s.allowInsecure {
 		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // only with insecure registries allowed, as Jib
 	}
-	return &guard{registry: ref.registry, repository: ref.repository, settings: s, next: t}
+	// The namespace proxy is the host go-containerregistry asks, which
+	// is not always the one gib names (index.docker.io).
+	host := ref.registry
+	if n, err := ref.repoName(s.allowInsecure); err == nil {
+		host = n.RegistryStr()
+	}
+	return &guard{registry: ref.registry, repository: ref.repository, settings: s, next: namespaced{host: host, ns: s.namespace, next: t}}
 }
 
 func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {

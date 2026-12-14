@@ -46,6 +46,9 @@ type registrySettings struct {
 	trace                   HTTPTrace
 	traceTo                 io.Writer
 	mirrors                 map[string][]string
+	// namespace is the registry a namespace proxy is asked for, as
+	// registries.conf's namespace-proxy says.
+	namespace string
 }
 
 func newContainerizer(kind string, opts []ContainerizerOption) *Containerizer {

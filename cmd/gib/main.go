@@ -61,7 +61,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	root.Flags().BoolP("version", "V", false, "Print version information and exit.")
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.SetFlagErrorFunc(flagError)
-	root.AddCommand(newBuildCmd(args, stdin), newPushCmd())
+	root.AddCommand(newBuildCmd(args, stdin), newPushCmd(), newPullCmd())
 	root.SetArgs(args)
 	root.SetIn(stdin)
 	root.SetOut(stdout)

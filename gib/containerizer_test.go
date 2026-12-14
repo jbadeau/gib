@@ -74,6 +74,11 @@ func isolated(t *testing.T) string {
 			t.Cleanup(func() { _ = os.Setenv(v, old) })
 		}
 	}
+	// No registries.conf of this machine's is read: each test that
+	// reads one writes its own.
+	empty := filepath.Join(home, "no-registries.conf")
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
+	t.Setenv("CONTAINERS_REGISTRIES_CONF", empty)
 	return home
 }
 
