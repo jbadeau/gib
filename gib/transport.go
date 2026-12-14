@@ -62,7 +62,7 @@ func newGuard(ref reference, s registrySettings) http.RoundTripper {
 	if s.allowInsecure {
 		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // only with insecure registries allowed, as Jib
 	}
-	return &guard{registry: ref.registry, repository: ref.repository, settings: s, next: t}
+	return &guard{registry: ref.registry, repository: ref.repository, settings: s, next: namespaced{host: ref.registry, ns: s.namespace, next: t}}
 }
 
 func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {

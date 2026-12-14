@@ -143,7 +143,10 @@ func (s *registrySource) check() error {
 
 // resolve pulls the base image's manifest as Jib's PullBaseImageStep
 // does: from each mirror of its registry first, then from the registry
-// without credentials, and only when that is refused, with them.
+// without credentials, and only when that is refused, with them. The
+// mirrors are Jib's (WithRegistryMirrors), then those registries.conf
+// names (pullSources), and the registry is where registries.conf puts
+// it.
 func (s *registrySource) resolve(ctx context.Context, platforms []v1.Platform, settings registrySettings) ([]base, error) {
 	ref, err := parseReference(s.ref)
 	if err != nil {
@@ -155,12 +158,7 @@ func (s *registrySource) resolve(ctx context.Context, platforms []v1.Platform, s
 
 	desc, err := s.fromMirrors(ctx, ref, settings)
 	if desc == nil {
-		desc, err = get(ctx, ref, settings, remote.WithAuth(authn.Anonymous))
-		if unauthorized(err) {
-			log.log(LevelLifecycle, "The base image requires auth. Trying again for %s...", ref)
-			auth := remote.WithAuthFromKeychain(s.creds.keychain(ref, log))
-			desc, err = get(ctx, ref, settings, auth)
-		}
+		desc, err = s.fromSources(ctx, ref, settings)
 	}
 	if err != nil {
 		return nil, err
@@ -181,20 +179,63 @@ func (s *registrySource) resolve(ctx context.Context, platforms []v1.Platform, s
 }
 
 // fromMirrors is the base image's manifest from the first mirror of its
-// registry that has it, without credentials, or nil.
+// registry Jib's configuration names that has it, without credentials,
+// or nil.
 func (s *registrySource) fromMirrors(ctx context.Context, ref reference, settings registrySettings) (*remote.Descriptor, error) {
 	for _, m := range settings.mirrors[ref.registry] {
 		settings.log.log(LevelDebug, "mirror config: %s --> %s", ref.registry, m)
-		settings.log.log(LevelInfo, "trying mirror %s for the base image", m)
 		mr := ref
 		mr.registry = m
-		desc, err := get(ctx, mr, settings, remote.WithAuth(authn.Anonymous))
+		if desc := fromMirror(ctx, m, mr, settings); desc != nil {
+			return desc, nil
+		}
+	}
+	return nil, nil
+}
+
+// fromMirror is the base image's manifest from the mirror at, where ref
+// names it, without credentials, or nil.
+func fromMirror(ctx context.Context, at string, ref reference, settings registrySettings) *remote.Descriptor {
+	settings.log.log(LevelInfo, "trying mirror %s for the base image", at)
+	desc, err := get(ctx, ref, settings, remote.WithAuth(authn.Anonymous))
+	if err != nil {
+		settings.log.log(LevelDebug, "failed to get manifest from mirror %s: %s", at, err)
+		return nil
+	}
+	settings.log.log(LevelInfo, "pulled manifest from mirror %s", at)
+	return desc
+}
+
+// fromSources is the base image's manifest from the first mirror
+// registries.conf names that has it, without credentials, else from its
+// registry, where registries.conf puts it: without credentials first,
+// and only when that is refused, with them.
+func (s *registrySource) fromSources(ctx context.Context, ref reference, settings registrySettings) (*remote.Descriptor, error) {
+	sources, err := pullSources(ref.containers())
+	if err != nil {
+		return nil, err
+	}
+	for _, src := range sources {
+		at, err := parseReference(src.ref)
 		if err != nil {
-			settings.log.log(LevelDebug, "failed to get manifest from mirror %s: %s", m, err)
+			return nil, err
+		}
+		in := settings
+		in.allowInsecure = in.allowInsecure || src.insecure
+		in.namespace = src.namespace
+		if src.mirror {
+			if desc := fromMirror(ctx, src.ref, at, in); desc != nil {
+				return desc, nil
+			}
 			continue
 		}
-		settings.log.log(LevelInfo, "pulled manifest from mirror %s", m)
-		return desc, nil
+		desc, err := get(ctx, at, in, remote.WithAuth(authn.Anonymous))
+		if unauthorized(err) {
+			in.log.log(LevelLifecycle, "The base image requires auth. Trying again for %s...", at)
+			auth := remote.WithAuthFromKeychain(s.creds.keychain(at, in.log))
+			desc, err = get(ctx, at, in, auth)
+		}
+		return desc, err
 	}
 	return nil, nil
 }

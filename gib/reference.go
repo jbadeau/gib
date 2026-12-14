@@ -110,6 +110,23 @@ func (r reference) String() string {
 	return s
 }
 
+// containers is the reference as containers/image writes it: Docker
+// Hub's registry is docker.io.
+func (r reference) containers() string {
+	registry := r.registry
+	if registry == dockerHub {
+		registry = "docker.io"
+	}
+	s := registry + "/" + r.repository
+	if r.tag != "" {
+		s += ":" + r.tag
+	}
+	if r.digest != "" {
+		s += "@" + r.digest
+	}
+	return s
+}
+
 // withQualifierString is the reference with its one qualifier: its
 // digest, or its tag.
 func (r reference) withQualifierString() string {

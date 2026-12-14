@@ -182,6 +182,50 @@ layers:
 A layer that holds a symbolic link and any other entry at its path or
 beneath it is refused.
 
+### Pull a base image into a tarball
+
+```sh
+gib pull --platform linux/arm64 -- alpine@sha256:<digest> base.tar
+```
+
+`pull` writes what `crane pull --platform <platform> -- <image>
+<tarball>` writes, byte for byte: a docker-save tarball of the image, or
+of an index the image for `--platform` (`linux/amd64` where it is not
+given). The tarball names the image as it was written, whichever registry
+its bytes came from, so `gib build --from tar://base.tar` makes the same
+image of it wherever it was pulled.
+
+### Registry mirrors
+
+`gib build` and `gib pull` pull a base image through the mirrors
+`registries.conf` names, as Podman, Buildah and skopeo pull it
+([containers-registries.conf(5)](https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md)),
+read by containers/image's own reader: the file
+`CONTAINERS_REGISTRIES_CONF` names, else the user's
+(`$XDG_CONFIG_HOME/containers/registries.conf` or
+`~/.config/containers/registries.conf`), else
+`/etc/containers/registries.conf`, with their `registries.conf.d`
+drop-ins.
+
+```toml
+[[registry]]
+location = "docker.io"
+[[registry.mirror]]
+location = "mirror.example.com/dockerhub"
+```
+
+Each mirror of the image's registry is tried in order, then the registry
+at its `location`; a registry that says `blocked` is refused.
+`mirror-by-digest-only`, `pull-from-mirror`, `insecure` and
+`namespace-proxy` are read as containers/image reads them. An image named
+by its digest is held to that digest wherever it comes from. A name with
+no registry is Docker Hub's, as Docker and Jib read it:
+`unqualified-search-registries` and short-name aliases are not read, so a
+name always means one image. A mirror is asked without credentials by
+`gib build`, as Jib asks its mirrors, and with those of the default
+keychain by `gib pull`, as crane asks. Once a place has answered the
+image's manifest, its layers are pulled from that place too.
+
 ## CLI Reference
 
 ```
@@ -220,7 +264,8 @@ Without credentials given, they are found where Jib finds them: Podman's
 `auth.json`, Docker's `config.json` (its credential helpers too),
 `docker-credential-gcr` for `gcr.io` and `docker-credential-ecr-login`
 for `amazonaws.com`, and Google's Application Default Credentials.
-Registry mirrors are read from Jib's global `config.json`.
+Registry mirrors are read from Jib's global `config.json`, and then from
+`registries.conf` (see [Registry mirrors](#registry-mirrors)).
 
 Run `gib build --help` for the full list of options.
 
