@@ -75,6 +75,41 @@ gib build --target=docker://my-app:latest
 
 The image is loaded into the Docker daemon `DOCKER_HOST` names, as `docker load` would load it.
 
+### Build, reuse and push an OCI directory
+
+```bash
+gib build --target oci://out/base --name base:1
+gib build --from oci://out/base --build-file app.yaml --target oci://out/app --name app:1
+gib push out/app registry.example.com/team/app:1
+```
+
+`oci://` paths are relative to the working directory unless absolute.
+You can also set `from.image: oci://out/base` in a build file. The
+directory target always produces OCI media types, including when the
+build file defaults to Docker. With the same inputs and `format: OCI`,
+a tar build and a directory build share the same image manifest digest
+and blob bytes. The directory index carries Buildx-style tag and
+platform metadata.
+
+For a build cache, declare `index.json`, `oci-layout` and `blobs/` under
+the output directory. Gib creates missing directories, checks existing
+blobs before reusing them and replaces the index last. Rebuilding the
+same name and tag preserves other tags, unrelated files and unreferenced
+blobs. Use a separate directory per build target to keep old content out
+of the cache. Failed writes can leave unreferenced blobs. If a writer is
+killed during an index update, remove a leftover `index.json.lock` only
+after checking that no writer is active.
+
+A directory can hold a multi-platform index. Use `--platform linux/arm64`
+to select a base. A single runnable image supplies its own platform. For
+multiple platforms the default is `linux/amd64`. A base directory must
+identify one image or index unambiguously. To publish separate
+single-platform outputs as one index, pass them in platform order:
+
+```bash
+gib push out/amd64 out/arm64 registry.example.com/team/app:1
+```
+
 ### Push an image tarball
 
 ```sh
@@ -248,8 +283,8 @@ for an image built once per platform.
 
 | Option | Description |
 |---|---|
-| `-t, --target` | **(required)** Target image: a reference, `registry://<ref>`, `docker://<ref>` or `tar://<path>` |
-| `--name` | The image's name in a tarball (required with `tar://`) |
+| `-t, --target` | **(required)** Target image: a reference, `registry://<ref>`, `docker://<ref>`, `tar://<path>` or `oci://<directory>` |
+| `--name` | Image name (required with `tar://`, optional with `oci://`, which defaults to an unnamed `latest` tag) |
 | `--from` | The base image, in place of the build file's `from.image` (gib only) |
 | `--platform` | The one platform, `os/arch`, to build for, in place of the build file's `from.platforms` (gib only) |
 | `-b, --build-file` | Build file path (default: `<context>/jib.yaml`) |
@@ -275,7 +310,7 @@ Registry mirrors are read from Jib's global `config.json`, and then from
 Run `gib build --help` for the full list of options.
 
 ```
-gib push <tarball>... <reference> [options]
+gib push <tarball-or-directory>... <reference> [options]
 ```
 
 | Option | Description |
@@ -300,6 +335,10 @@ result, err := builder.Containerize(
     gib.ToRegistry("my-registry.example.com/app:v1"),
 )
 ```
+
+For a directory, use `gib.ToOCI("out", gib.WithImageName("app:1"))` as
+the target. Use `gib.FromImage(gib.OCISource("out"))` to build on it.
+`Containerizer.Push` and `PushIndex` accept directory and tarball paths.
 
 Or build from an existing `jib.yaml`:
 

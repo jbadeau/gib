@@ -12,6 +12,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/partial"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
@@ -132,7 +133,28 @@ func Execute(_ context.Context, req Request) (v1.Image, error) {
 	}
 	var adds []mutate.Addendum
 	for _, l := range append(slices.Clone(baseLayers), req.Layers...) {
-		adds = append(adds, mutate.Addendum{Layer: l, MediaType: layerType})
+		// Buildx can export zstd and plain tar layers. Preserve their
+		// bytes in OCI images. Docker's gzip media type needs gzip bytes.
+		mt, err := l.MediaType()
+		if err != nil {
+			return nil, fmt.Errorf("reading layer media type: %w", err)
+		}
+		output := layerType
+		switch mt {
+		case types.OCILayerZStd, types.OCIUncompressedLayer, types.DockerUncompressedLayer:
+			if manifestType == types.OCIManifestSchema1 {
+				output = mt
+				if mt == types.DockerUncompressedLayer {
+					output = types.OCIUncompressedLayer
+				}
+			} else {
+				l, err = partial.UncompressedToLayer(l)
+				if err != nil {
+					return nil, fmt.Errorf("compressing layer: %w", err)
+				}
+			}
+		}
+		adds = append(adds, mutate.Addendum{Layer: l, MediaType: output})
 	}
 	image, err := mutate.Append(empty.Image, adds...)
 	if err != nil {

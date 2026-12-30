@@ -68,7 +68,7 @@ func newBuildCmd(args []string, stdin io.Reader) *cobra.Command {
 		return fl
 	}
 
-	str(&f.target, "target", "t", "<target-image>", "The destination image reference or jib style url,\nexamples:\n gcr.io/project/image,\n registry://image-ref,\n docker://image,\n tar://path")
+	str(&f.target, "target", "t", "<target-image>", "The destination image reference or jib style url,\nexamples:\n gcr.io/project/image,\n registry://image-ref,\n docker://image,\n tar://path,\n oci://directory")
 	str(&f.buildFile, "build-file", "b", "<build-file>", "The path to the build file (ex: path/to/other-jib.yaml)")
 	str(&f.context, "context", "c", "<project-root>", "The context root directory of the build (ex: path/to/my/build/things)")
 	fs.VarP(&keyValues{name: "parameter", label: "<name>=<value>", m: f.parameters}, "parameter", "p",
@@ -77,7 +77,7 @@ func newBuildCmd(args []string, stdin io.Reader) *cobra.Command {
 		"The base image, in place of the build file's from.image, with the same schemes (a gib extension; Jib's build has no --from)")
 	str(&f.platform, "platform", "", "<os/arch>",
 		"The one platform to build for, in place of the build file's from.platforms (a gib extension; Jib's build has no --platform)")
-	str(&f.name, "name", "", "<image-reference>", "The image reference to inject into the tar configuration (required when using --target tar://...)")
+	str(&f.name, "name", "", "<image-reference>", "The image reference for local output (required for tar://, optional for oci://)")
 	fs.Var(&list{values: &f.additionalTags}, "additional-tags", "Additional tags for target image")
 	str(&f.baseImageCache, "base-image-cache", "", "<cache-directory>", "A path to a base image cache")
 	str(&f.projectCache, "project-cache", "", "<cache-directory>", "A path to the project cache")
@@ -392,6 +392,8 @@ func (f *buildFlags) containerizer(con *console, mirrors []mirror, set func(stri
 	switch {
 	case strings.HasPrefix(f.target, "docker://"):
 		return gib.ToDocker(strings.TrimPrefix(f.target, "docker://"), opts...)
+	case strings.HasPrefix(f.target, "oci://"):
+		return gib.ToOCI(strings.TrimPrefix(f.target, "oci://"), append(opts, gib.WithImageName(f.name))...)
 	case strings.HasPrefix(f.target, "tar://"):
 		return gib.ToTar(strings.TrimPrefix(f.target, "tar://"), append(opts, gib.WithTarImageName(f.name))...)
 	}

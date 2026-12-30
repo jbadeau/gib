@@ -25,10 +25,9 @@ import (
 
 const refName = "org.opencontainers.image.ref.name"
 
-// Push pushes the image a tarball holds to the containerizer's registry
-// reference, as the tarball holds it: every blob and every manifest with
-// its exact bytes, so the digest the registry reports is the one the
-// tarball was written with.
+// Push publishes an image from a tarball or OCI directory to the
+// containerizer's registry reference. OCI manifests and blobs keep
+// their exact bytes and digests.
 //
 // A tarball with an index.json is read as an OCI image layout, blobs
 // found by their content wherever the tarball keeps them. An index.json
@@ -43,33 +42,33 @@ const refName = "org.opencontainers.image.ref.name"
 // digest is the tarball's. A tarball holding several tagged images is
 // refused unless exactly one of them is tagged in the reference's
 // repository.
-func (c *Containerizer) Push(ctx context.Context, tarPath string) (*Container, error) {
+func (c *Containerizer) Push(ctx context.Context, path string) (*Container, error) {
 	tag, err := c.pushTag()
 	if err != nil {
 		return nil, err
 	}
-	a, err := openArchive(tarPath)
+	a, err := openInput(path)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = a.f.Close() }()
+	defer a.close()
 
 	t, err := a.taggable(tag)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", tarPath, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return c.writeTagged(ctx, tag, t, tarPath)
+	return c.writeTagged(ctx, tag, t, path)
 }
 
-// PushIndex pushes the images several tarballs hold as one image index
-// tagged with the containerizer's reference: each tarball one image for
+// PushIndex pushes images from tarballs or OCI directories as one image index
+// tagged with the containerizer's reference: each input one image for
 // one platform, as a build for that platform writes it, pushed with its
 // exact bytes, and the index naming each by its platform, in the order
-// the tarballs are given. The images' platforms are read from their
+// the inputs are given. The images' platforms are read from their
 // configs, and two images for one platform are refused. Images in the
 // Docker format make a Docker manifest list, OCI images an OCI index;
 // a mix of the two is refused.
-func (c *Containerizer) PushIndex(ctx context.Context, tarPaths []string) (*Container, error) {
+func (c *Containerizer) PushIndex(ctx context.Context, paths []string) (*Container, error) {
 	tag, err := c.pushTag()
 	if err != nil {
 		return nil, err
@@ -77,19 +76,19 @@ func (c *Containerizer) PushIndex(ctx context.Context, tarPaths []string) (*Cont
 	var adds []mutate.IndexAddendum
 	var kind types.MediaType
 	seen := map[string]string{}
-	for _, p := range tarPaths {
-		a, err := openArchive(p)
+	for _, p := range paths {
+		a, err := openInput(p)
 		if err != nil {
 			return nil, err
 		}
-		defer func() { _ = a.f.Close() }()
+		defer a.close()
 		t, err := a.taggable(tag)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
 		img, ok := t.(v1.Image)
 		if !ok {
-			return nil, fmt.Errorf("%s holds an index; an index is built of tarballs of one image each", p)
+			return nil, fmt.Errorf("%s holds an index; each input must hold one image", p)
 		}
 		mt, err := img.MediaType()
 		if err != nil {
@@ -100,7 +99,7 @@ func (c *Containerizer) PushIndex(ctx context.Context, tarPaths []string) (*Cont
 			list = types.DockerManifestList
 		}
 		if kind != "" && kind != list {
-			return nil, fmt.Errorf("%s is a %s, where the tarballs before it are not: an index holds images of one format", p, mt)
+			return nil, fmt.Errorf("%s is a %s, where the preceding inputs are not: an index holds images of one format", p, mt)
 		}
 		kind = list
 		cfg, err := img.ConfigFile()
@@ -118,10 +117,10 @@ func (c *Containerizer) PushIndex(ctx context.Context, tarPaths []string) (*Cont
 		adds = append(adds, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: &pl}})
 	}
 	if len(adds) == 0 {
-		return nil, errors.New("an index is built of at least one tarball")
+		return nil, errors.New("an index requires at least one image")
 	}
 	idx := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, kind), adds...)
-	return c.writeTagged(ctx, tag, idx, strings.Join(tarPaths, ", "))
+	return c.writeTagged(ctx, tag, idx, strings.Join(paths, ", "))
 }
 
 // pushTag is the tag a push writes: the containerizer's reference, a
@@ -190,13 +189,31 @@ type pushable interface {
 	Digest() (v1.Hash, error)
 }
 
-// archive is an image tarball, its regular files found by name and by
-// the digest of their content.
+// archive reads an OCI directory by digest, or indexes a tarball
+// by both entry name and content digest.
 type archive struct {
-	path  string
-	f     *os.File
-	files map[string]*io.SectionReader
-	blobs map[v1.Hash]*io.SectionReader
+	path           string
+	directoryIndex []byte
+	f              *os.File
+	files          map[string]*io.SectionReader
+	blobs          map[v1.Hash]*io.SectionReader
+}
+
+func openInput(path string) (*archive, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return openOCI(path)
+	}
+	return openArchive(path)
+}
+
+func (a *archive) close() {
+	if a.f != nil {
+		_ = a.f.Close()
+	}
 }
 
 func openArchive(file string) (*archive, error) {
@@ -251,6 +268,14 @@ func (a *archive) read(s *io.SectionReader) ([]byte, error) {
 }
 
 func (a *archive) blob(h v1.Hash) ([]byte, error) {
+	if a.directoryIndex != nil {
+		f, err := a.openBlob(h)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = f.Close() }()
+		return io.ReadAll(f)
+	}
 	s, ok := a.blobs[h]
 	if !ok {
 		return nil, fmt.Errorf("holds no blob %s", h)
@@ -260,6 +285,9 @@ func (a *archive) blob(h v1.Hash) ([]byte, error) {
 
 // taggable is what the tarball holds for tag: an image or an index.
 func (a *archive) taggable(tag name.Tag) (pushable, error) {
+	if a.directoryIndex != nil {
+		return a.fromIndex(a.directoryIndex, tag)
+	}
 	if s, ok := a.files["index.json"]; ok {
 		raw, err := a.read(s)
 		if err != nil {
@@ -278,6 +306,9 @@ func (a *archive) fromIndex(raw []byte, tag name.Tag) (pushable, error) {
 	if err != nil {
 		return nil, fmt.Errorf("index.json: %w", err)
 	}
+	if a.directoryIndex != nil {
+		idx.Manifests = collapseAliases(idx.Manifests)
+	}
 	var d v1.Descriptor
 	switch named := tagged(idx.Manifests); {
 	case len(idx.Manifests) == 0:
@@ -289,12 +320,13 @@ func (a *archive) fromIndex(raw []byte, tag name.Tag) (pushable, error) {
 	default:
 		var in []v1.Descriptor
 		for _, m := range named {
-			if sameRepository(m.Annotations["io.containerd.image.name"], tag) || sameRepository(m.Annotations[refName], tag) {
+			source := m.Annotations[imageName]
+			if sameRepository(source, tag) || (source == "" || a.directoryIndex == nil) && sameRepository(m.Annotations[refName], tag) {
 				in = append(in, m)
 			}
 		}
 		if len(in) != 1 {
-			return nil, fmt.Errorf("index.json names %d tagged images, %d of them in %s; push one image per tarball", len(named), len(in), tag.Context())
+			return nil, fmt.Errorf("index.json names %d tagged images, %d of them in %s; push one image per tarball or directory", len(named), len(in), tag.Context())
 		}
 		d = in[0]
 	}
@@ -352,7 +384,7 @@ func (a *archive) fromDocker(tag name.Tag) (pushable, error) {
 func tagged(ds []v1.Descriptor) []v1.Descriptor {
 	var out []v1.Descriptor
 	for _, d := range ds {
-		if d.Annotations[refName] != "" || d.Annotations["io.containerd.image.name"] != "" {
+		if d.Annotations[refName] != "" || d.Annotations[imageName] != "" {
 			out = append(out, d)
 		}
 	}
@@ -435,6 +467,9 @@ func (l *blobLayer) Size() (int64, error)                { return l.d.Size, nil 
 func (l *blobLayer) MediaType() (types.MediaType, error) { return l.d.MediaType, nil }
 
 func (l *blobLayer) Compressed() (io.ReadCloser, error) {
+	if l.a.directoryIndex != nil {
+		return l.a.openBlob(l.d.Digest)
+	}
 	s, ok := l.a.blobs[l.d.Digest]
 	if !ok {
 		return nil, fmt.Errorf("holds no blob %s", l.d.Digest)

@@ -323,10 +323,84 @@ func (s *tarSource) resolve(_ context.Context, platforms []v1.Platform, _ regist
 	if err != nil {
 		return nil, fmt.Errorf("index.json: %w", err)
 	}
-	if len(m.Manifests) > 1 && len(s.platforms) > 0 {
+	// Buildx and Gib wrap a multi-platform index in a single named
+	// descriptor. Only a single image ignores build-file platforms.
+	if len(s.platforms) > 0 && (len(m.Manifests) > 1 || len(m.Manifests) == 1 && m.Manifests[0].MediaType.IsIndex()) {
 		platforms = s.platforms
 	}
 	return layoutBases(a, m, platforms, s.path)
+}
+
+// OCISource reads an unpacked OCI layout, including a Buildx index
+// pointing at a nested index with platform and attestation manifests.
+func OCISource(path string) ImageSource { return ociSource(path) }
+
+type ociSource string
+
+func (s ociSource) description() string { return string(s) }
+
+func (s ociSource) check() error {
+	if s == "" {
+		return errors.New("missing OCI directory path")
+	}
+	return nil
+}
+
+func (s ociSource) resolve(_ context.Context, platforms []v1.Platform, _ registrySettings) ([]base, error) {
+	a, err := openOCI(string(s))
+	if err != nil {
+		return nil, err
+	}
+	m, err := v1.ParseIndexManifest(bytes.NewReader(a.directoryIndex))
+	if err != nil {
+		return nil, fmt.Errorf("index.json: %w", err)
+	}
+	m.Manifests = collapseAliases(m.Manifests)
+	if len(m.Manifests) > 1 && len(tagged(m.Manifests)) > 0 {
+		return nil, fmt.Errorf("%s: multiple named images in OCI directory", s)
+	}
+	// Buildx wraps multi-platform images and images with attestations
+	// in an index. A sole runnable image supplies the default platform.
+	if len(m.Manifests) == 1 && m.Manifests[0].MediaType.IsIndex() {
+		nested, err := a.manifest(m.Manifests[0])
+		if err != nil {
+			return nil, err
+		}
+		m, err = nested.(v1.ImageIndex).IndexManifest()
+		if err != nil {
+			return nil, err
+		}
+	}
+	var runnable []v1.Descriptor
+	for _, d := range m.Manifests {
+		if d.MediaType.IsImage() && d.Annotations["vnd.docker.reference.type"] != "attestation-manifest" {
+			runnable = append(runnable, d)
+		}
+	}
+	if len(runnable) == 0 {
+		return nil, fmt.Errorf("%s: no runnable image in OCI directory", s)
+	}
+	if len(runnable) == 1 {
+		t, err := a.manifest(runnable[0])
+		if err != nil {
+			return nil, err
+		}
+		img := t.(v1.Image)
+		cfg, err := img.ConfigFile()
+		if err != nil {
+			return nil, err
+		}
+		p := v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture}
+		if len(platforms) > 1 || len(platforms) == 1 && (platforms[0].OS != p.OS || platforms[0].Architecture != p.Architecture) {
+			return nil, fmt.Errorf("%s: requested platforms %v do not match the only image %s", s, platforms, p.String())
+		}
+		return []base{{image: img, platform: p}}, nil
+	}
+	if len(platforms) == 0 {
+		platforms = []v1.Platform{{OS: "linux", Architecture: "amd64"}}
+	}
+	m.Manifests = runnable
+	return layoutBases(a, m, platforms, string(s))
 }
 
 // layoutBases are the bases an OCI image layout's index names: the one

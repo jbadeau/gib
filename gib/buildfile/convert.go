@@ -108,12 +108,10 @@ func Convert(spec *BuildFileSpec, contextDir string, opts *ConvertOptions) (*gib
 	return builder, nil
 }
 
-// baseImageBuilder is a builder over the base image as Jib's
-// ContainerBuilders.create makes it: docker:// an image of the Docker
-// daemon, tar:// an image tarball, its path relative to the working
-// directory, and anything else, after an optional registry://, an image
-// reference, "scratch" being none. Only a reference is built for the
-// platforms named; Jib gives the others none.
+// baseImageBuilder resolves tar:// and oci:// paths from the working
+// directory. Registry images, scratch and OCI directories honor the
+// requested platforms. Jib ignores platforms for single-image tarballs
+// and docker:// bases.
 func baseImageBuilder(from *BaseImageSpec, opts *ConvertOptions) (*gib.ContainerBuilder, error) {
 	if from == nil {
 		return gib.FromScratch(), nil
@@ -134,7 +132,9 @@ func baseImageBuilder(from *BaseImageSpec, opts *ConvertOptions) (*gib.Container
 	}
 	ref := strings.TrimPrefix(image, "registry://")
 	var builder *gib.ContainerBuilder
-	if ref == "scratch" {
+	if dir, ok := strings.CutPrefix(image, "oci://"); ok {
+		builder = gib.FromImage(gib.OCISource(dir))
+	} else if ref == "scratch" {
 		builder = gib.FromScratch()
 	} else {
 		if _, err := name.ParseReference(ref); err != nil {

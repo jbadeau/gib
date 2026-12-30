@@ -286,3 +286,23 @@ func TestVersion_IsPrintedByTheRootAndByBuild(t *testing.T) {
 		assert.Equal(t, gib.Version()+"\n", out, args)
 	}
 }
+
+func TestBuildOCIDirectoryAndPush(t *testing.T) {
+	dir := project(t, appBuildFile)
+	code, _, stderr := runGib(t, dir, "", "build", "--context", "p", "--target", "oci://out", "--name", "app:1", "--image-metadata-out", "meta.json")
+	require.Zero(t, code, stderr)
+	require.FileExists(t, "out/oci-layout")
+	require.FileExists(t, "out/index.json")
+	require.DirExists(t, "out/blobs/sha256")
+	raw, err := os.ReadFile("meta.json")
+	require.NoError(t, err)
+	var meta struct{ ImageDigest string }
+	require.NoError(t, json.Unmarshal(raw, &meta))
+	code, _, stderr = runGib(t, dir, "", "build", "--context", "p", "--from", "oci://out", "--target", "oci://derived")
+	require.Zero(t, code, stderr)
+	srv := httptest.NewServer(registry.New())
+	defer srv.Close()
+	code, out, stderr := runGib(t, dir, "", "push", "--allow-insecure-registries", "out", strings.TrimPrefix(srv.URL, "http://")+"/test/app:v1")
+	require.Zero(t, code, stderr)
+	require.Equal(t, meta.ImageDigest, strings.TrimSpace(out))
+}

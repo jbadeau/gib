@@ -43,18 +43,18 @@ type pushFlags struct {
 func newPushCmd() *cobra.Command {
 	f := &pushFlags{}
 	cmd := &cobra.Command{
-		Use:   "push <tarball>... <reference>",
-		Short: "Push image tarballs to a registry, byte for byte",
-		Long: `Push the image an image tarball holds to a registry, tagged <reference>.
+		Use:   "push <tarball-or-directory>... <reference>",
+		Short: "Push image tarballs or OCI directories to a registry, byte for byte",
+		Long: `Push an image from a tarball or OCI directory to a registry, tagged <reference>.
 
-Every blob and manifest is pushed with the bytes the tarball holds, so the
-digest the registry reports is the one the tarball was written with. An OCI
+Every blob and manifest is pushed with the bytes the input holds, so the
+digest the registry reports is the one the image was written with. An OCI
 image layout (index.json) naming one image pushes that image; one whose
 index.json is itself an index of several architectures, as apko writes,
 pushes that index. A docker-save archive (manifest.json only) pushes its
 config and layers under the Docker schema 2 manifest describing them.
 
-Several tarballs, each one image for one platform as a build for that
+Several inputs, each one image for one platform as a build for that
 platform writes it, are pushed as one image index naming each image by
 the platform its config states, in the order given: a Docker manifest list
 of images in the Docker format, an OCI index of OCI images. Two images for
@@ -77,7 +77,7 @@ The reference names a tag, never a digest. The pushed digest is printed.`,
 	return cmd
 }
 
-func runPush(cmd *cobra.Command, f *pushFlags, tarPaths []string, ref string) error {
+func runPush(cmd *cobra.Command, f *pushFlags, paths []string, ref string) error {
 	opts := f.targetCredentials(cmd.Flags().Changed)
 	opts = append(opts,
 		gib.WithAllowInsecureRegistries(f.allowInsecureRegistries),
@@ -85,10 +85,10 @@ func runPush(cmd *cobra.Command, f *pushFlags, tarPaths []string, ref string) er
 	c := gib.ToRegistry(ref, opts...)
 	var result *gib.Container
 	var err error
-	if len(tarPaths) == 1 {
-		result, err = c.Push(cmd.Context(), tarPaths[0])
+	if len(paths) == 1 {
+		result, err = c.Push(cmd.Context(), paths[0])
 	} else {
-		result, err = c.PushIndex(cmd.Context(), tarPaths)
+		result, err = c.PushIndex(cmd.Context(), paths)
 	}
 	if err != nil {
 		return err
