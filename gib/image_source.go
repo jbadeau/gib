@@ -352,12 +352,9 @@ func (s *localSource) layoutBases(a *archive, raw []byte, platforms []v1.Platfor
 	if err != nil {
 		return nil, fmt.Errorf("index.json: %w", err)
 	}
-	m.Manifests = collapseAliases(m.Manifests)
-	if len(m.Manifests) > 1 && len(tagged(m.Manifests)) > 0 {
-		return nil, fmt.Errorf("%s: multiple named images in OCI directory or tarball", s.path)
-	}
-	if len(m.Manifests) == 1 && m.Manifests[0].MediaType.IsIndex() {
-		idx, err = idx.ImageIndex(m.Manifests[0].Digest)
+	runnable := baseDescriptors(m.Manifests)
+	if len(runnable) == 1 && runnable[0].MediaType.IsIndex() {
+		idx, err = idx.ImageIndex(runnable[0].Digest)
 		if err != nil {
 			return nil, err
 		}
@@ -365,12 +362,10 @@ func (s *localSource) layoutBases(a *archive, raw []byte, platforms []v1.Platfor
 		if err != nil {
 			return nil, err
 		}
+		runnable = baseDescriptors(m.Manifests)
 	}
-	var runnable []v1.Descriptor
-	for _, d := range m.Manifests {
-		if d.MediaType.IsImage() && d.Annotations["vnd.docker.reference.type"] != "attestation-manifest" {
-			runnable = append(runnable, d)
-		}
+	if len(runnable) > 1 && len(tagged(runnable)) > 0 && !distinctPlatforms(runnable) {
+		return nil, fmt.Errorf("%s: multiple named images in OCI layout", s.path)
 	}
 	switch len(runnable) {
 	case 0:
@@ -386,6 +381,38 @@ func (s *localSource) layoutBases(a *archive, raw []byte, platforms []v1.Platfor
 		platforms = s.indexPlatforms
 	}
 	return listedImages(idx, runnable, platforms, s.path)
+}
+
+// Ignore attestations before counting tags or deciding whether a
+// descriptor is the sole index wrapping the images.
+func baseDescriptors(ds []v1.Descriptor) []v1.Descriptor {
+	var out []v1.Descriptor
+	for _, d := range ds {
+		if d.Annotations["vnd.docker.reference.type"] == "attestation-manifest" {
+			continue
+		}
+		if d.MediaType.IsImage() || d.MediaType.IsIndex() {
+			out = append(out, d)
+		}
+	}
+	return collapseAliases(out)
+}
+
+// A flat index may name each platform's image separately. A platform
+// selection is unambiguous only if it identifies a single image.
+func distinctPlatforms(ds []v1.Descriptor) bool {
+	seen := map[Platform]bool{}
+	for _, d := range ds {
+		if d.Platform == nil || !d.MediaType.IsImage() {
+			return false
+		}
+		p := Platform{OS: d.Platform.OS, Architecture: d.Platform.Architecture}
+		if seen[p] {
+			return false
+		}
+		seen[p] = true
+	}
+	return true
 }
 
 type scratchSource struct{}

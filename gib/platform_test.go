@@ -219,7 +219,6 @@ func TestPlatform_AttestationsDoNotCountAsAnotherPlatform(t *testing.T) {
 	dir := t.TempDir()
 	built := buildOCI(t, scratchFor("arm64"), dir)
 	idx := ociIndex(t, dir)
-	idx.Manifests[0].Annotations = nil
 	idx.Manifests = append(idx.Manifests, v1.Descriptor{
 		Digest: built.ImageID, MediaType: types.OCIManifestSchema1,
 		Platform:    &v1.Platform{OS: "unknown", Architecture: "unknown"},
@@ -232,5 +231,16 @@ func TestPlatform_AttestationsDoNotCountAsAnotherPlatform(t *testing.T) {
 	for _, src := range []ImageSource{OCISource(dir, amd), TarSource(tarDir(t, dir), amd)} {
 		result := buildOCI(t, FromImage(src), t.TempDir())
 		assert.Equal(t, built.Digest, result.Digest)
+	}
+}
+
+func TestPlatform_NamedImagesOnDifferentPlatformsAreSelectable(t *testing.T) {
+	dir := t.TempDir()
+	buildOCI(t, scratchFor("amd64"), dir, WithImageName("app:amd64"))
+	arm := buildOCI(t, scratchFor("arm64"), dir, WithImageName("app:arm64"))
+	selectArm := WithIndexPlatforms(Platform{OS: "linux", Architecture: "arm64"})
+	for _, src := range []ImageSource{OCISource(dir, selectArm), TarSource(tarDir(t, dir), selectArm)} {
+		got := buildOCI(t, FromImage(src), t.TempDir())
+		assert.Equal(t, arm.Digest, got.Digest)
 	}
 }
