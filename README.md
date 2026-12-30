@@ -89,9 +89,11 @@ individual blobs. Rebuilding the same tag keeps other tags and old blobs.
 If a build is interrupted, check that no writer is active before removing
 a leftover `index.json.lock`.
 
-For `oci://` and `tar://` bases, `--platform` and `from.platforms` select
-among runnable images (default `linux/amd64`). A single image keeps its
-own platform even if you request another.
+For `oci://` and `tar://` bases, Gib fails before writing output if any
+requested OS and architecture pair is missing. Use `from.platforms` to
+request multiple platforms. The `--platform` flag overrides that list
+with one platform. With neither set, Gib uses a single image’s own
+platform or selects `linux/amd64` from a multi-platform base.
 
 ### Push a tarball or OCI directory
 

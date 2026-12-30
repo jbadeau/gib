@@ -32,11 +32,19 @@ type base struct {
 	platform v1.Platform
 }
 
+func platformsOrDefault(platforms []v1.Platform) []v1.Platform {
+	if len(platforms) == 0 {
+		return []v1.Platform{{OS: "linux", Architecture: "amd64"}}
+	}
+	return platforms
+}
+
 // single is the base a single image is for platforms, as Jib's
 // PlatformChecker allows it: only for one platform, and only for the one
 // it was built for, unless that platform is linux/amd64, which is Jib's
 // default and so may not have been named at all.
 func single(img v1.Image, platforms []v1.Platform, name string) ([]base, error) {
+	platforms = platformsOrDefault(platforms)
 	if len(platforms) != 1 {
 		return nil, fmt.Errorf("cannot build for multiple platforms since the base image '%s' is not a manifest list.", name) //nolint:staticcheck // Jib's message, word for word
 	}
@@ -64,7 +72,7 @@ func listed(idx v1.ImageIndex, platforms []v1.Platform, name string) ([]base, er
 
 func listedImages(idx v1.ImageIndex, manifests []v1.Descriptor, platforms []v1.Platform, name string) ([]base, error) {
 	var out []base
-	for _, p := range platforms {
+	for _, p := range platformsOrDefault(platforms) {
 		var found *v1.Descriptor
 		for i, d := range manifests {
 			if d.Platform != nil && d.Platform.OS == p.OS && d.Platform.Architecture == p.Architecture {
@@ -277,8 +285,8 @@ type LocalSourceOption func(*localSource)
 // TarSourceOption is retained for callers of TarSource.
 type TarSourceOption = LocalSourceOption
 
-// WithIndexPlatforms selects platforms only when the local layout
-// contains several runnable images. A single image keeps its platform.
+// WithIndexPlatforms requests platforms from a local source. Every
+// requested platform must be present, even for a single-image base.
 func WithIndexPlatforms(platforms ...Platform) LocalSourceOption {
 	return func(s *localSource) {
 		for _, p := range platforms {
@@ -315,6 +323,9 @@ func (s *localSource) check() error {
 }
 
 func (s *localSource) resolve(_ context.Context, platforms []v1.Platform, _ registrySettings) ([]base, error) {
+	if len(s.indexPlatforms) > 0 {
+		platforms = s.indexPlatforms
+	}
 	if s.directory {
 		a, err := openOCI(s.path)
 		if err != nil {
@@ -326,7 +337,7 @@ func (s *localSource) resolve(_ context.Context, platforms []v1.Platform, _ regi
 	// Prefer manifest.json for docker-save archives, as Jib does.
 	img, err := tarball.ImageFromPath(s.path, nil)
 	if err == nil {
-		return single(img, platforms, s.path)
+		return s.localImage(img, platforms)
 	}
 	a, aerr := openArchive(s.path)
 	if aerr != nil {
@@ -343,9 +354,27 @@ func (s *localSource) resolve(_ context.Context, platforms []v1.Platform, _ regi
 	return s.layoutBases(a, raw, platforms)
 }
 
+// A local image determines the platform only when none was requested.
+// In particular, an explicit linux/amd64 must match like any other pair.
+func (s *localSource) localImage(img v1.Image, requested []v1.Platform) ([]base, error) {
+	cfg, err := img.ConfigFile()
+	if err != nil {
+		return nil, err
+	}
+	actual := v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture}
+	for _, p := range requested {
+		if p.OS != actual.OS || p.Architecture != actual.Architecture {
+			return nil, fmt.Errorf("%s: requested platform %s is unavailable, base image is %s", s.path, p.String(), actual.String())
+		}
+	}
+	if actual.OS == "" && actual.Architecture == "" {
+		actual = platformsOrDefault(nil)[0]
+	}
+	return []base{{image: img, platform: actual}}, nil
+}
+
 // Buildx may wrap a platform index in a single named descriptor and
-// list attestations alongside images. Count only runnable images before
-// deciding whether the build file's platforms apply.
+// list attestations alongside images. Count only runnable images.
 func (s *localSource) layoutBases(a *archive, raw []byte, platforms []v1.Platform) ([]base, error) {
 	var idx v1.ImageIndex = &rawIndex{a: a, raw: raw, mediaType: types.OCIImageIndex}
 	m, err := idx.IndexManifest()
@@ -375,10 +404,7 @@ func (s *localSource) layoutBases(a *archive, raw []byte, platforms []v1.Platfor
 		if err != nil {
 			return nil, err
 		}
-		return single(img, platforms, s.path)
-	}
-	if len(s.indexPlatforms) > 0 {
-		platforms = s.indexPlatforms
+		return s.localImage(img, platforms)
 	}
 	return listedImages(idx, runnable, platforms, s.path)
 }
@@ -425,6 +451,7 @@ func (s *scratchSource) check() error { return nil }
 // scratch: each image takes its platform from what it is built for.
 func (s *scratchSource) resolve(_ context.Context, platforms []v1.Platform, settings registrySettings) ([]base, error) {
 	settings.log.log(LevelProgress, "Getting scratch base image...")
+	platforms = platformsOrDefault(platforms)
 	out := make([]base, len(platforms))
 	for i, p := range platforms {
 		out[i] = base{image: empty.Image, platform: p}
