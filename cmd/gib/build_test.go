@@ -137,16 +137,20 @@ func TestBuild_WritesATarballAndItsMetadataAsJibDoes(t *testing.T) {
 // --from, a gib extension, builds on another base than the build file
 // names: the base a sandbox was handed, for one.
 func TestBuild_FromReplacesTheBuildFilesBase(t *testing.T) {
-	dir := project(t, appBuildFile)
-	code, _, errOut := runGib(t, dir, "", "build", "-t", "tar://base.tar", "--name", "base", "-c", "p")
-	require.Equal(t, 0, code, errOut)
+	for scheme, file := range map[string]string{"tar://": "base.tar", "oci://": "base"} {
+		t.Run(scheme+file, func(t *testing.T) {
+			dir := project(t, appBuildFile)
+			base := scheme + file
+			code, _, errOut := runGib(t, dir, "", "build", "-t", base, "--name", "base", "-c", "p")
+			require.Zero(t, code, errOut)
 
-	code, _, errOut = runGib(t, dir, "", "build", "-t", "tar://o.tar", "--name", "app", "-c", "p", "--from", "tar://"+filepath.Join(dir, "base.tar"))
-
-	require.Equal(t, 0, code, errOut)
-	var m []struct{ Layers []string }
-	require.NoError(t, json.Unmarshal(tarFile(t, filepath.Join(dir, "o.tar"), "manifest.json"), &m))
-	assert.Len(t, m[0].Layers, 2, "the base's layer and the app's")
+			code, _, errOut = runGib(t, dir, "", "build", "-t", "tar://o.tar", "--name", "app", "-c", "p", "--from", scheme+filepath.Join(dir, file))
+			require.Zero(t, code, errOut)
+			var m []struct{ Layers []string }
+			require.NoError(t, json.Unmarshal(tarFile(t, filepath.Join(dir, "o.tar"), "manifest.json"), &m))
+			assert.Len(t, m[0].Layers, 2, "the base's layer and the app's")
+		})
+	}
 }
 
 // --platform, a gib extension, builds for one platform in place of the
@@ -285,24 +289,4 @@ func TestVersion_IsPrintedByTheRootAndByBuild(t *testing.T) {
 		assert.Equal(t, 0, code)
 		assert.Equal(t, gib.Version()+"\n", out, args)
 	}
-}
-
-func TestBuildOCIDirectoryAndPush(t *testing.T) {
-	dir := project(t, appBuildFile)
-	code, _, stderr := runGib(t, dir, "", "build", "--context", "p", "--target", "oci://out", "--name", "app:1", "--image-metadata-out", "meta.json")
-	require.Zero(t, code, stderr)
-	require.FileExists(t, "out/oci-layout")
-	require.FileExists(t, "out/index.json")
-	require.DirExists(t, "out/blobs/sha256")
-	raw, err := os.ReadFile("meta.json")
-	require.NoError(t, err)
-	var meta struct{ ImageDigest string }
-	require.NoError(t, json.Unmarshal(raw, &meta))
-	code, _, stderr = runGib(t, dir, "", "build", "--context", "p", "--from", "oci://out", "--target", "oci://derived")
-	require.Zero(t, code, stderr)
-	srv := httptest.NewServer(registry.New())
-	defer srv.Close()
-	code, out, stderr := runGib(t, dir, "", "push", "--allow-insecure-registries", "out", strings.TrimPrefix(srv.URL, "http://")+"/test/app:v1")
-	require.Zero(t, code, stderr)
-	require.Equal(t, meta.ImageDigest, strings.TrimSpace(out))
 }

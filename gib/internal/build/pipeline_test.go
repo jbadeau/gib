@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/compression"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/stretchr/testify/assert"
@@ -238,5 +240,52 @@ func TestExecute_RefusesWhatJibRefuses(t *testing.T) {
 			_, err := Execute(context.Background(), tt.req)
 			require.ErrorContains(t, err, tt.err)
 		})
+	}
+}
+
+// Buildx can leave zstd and plain tar layers in the same OCI layout.
+func baseWithNonGzipLayers(t *testing.T) v1.Image {
+	t.Helper()
+	raw := make([]byte, 1024) // empty tar
+	open := func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(raw)), nil }
+	zstd, err := tarball.LayerFromOpener(open, tarball.WithCompression(compression.ZStd), tarball.WithMediaType(types.OCILayerZStd))
+	require.NoError(t, err)
+	img, err := mutate.AppendLayers(empty.Image, zstd, static.NewLayer(raw, types.OCIUncompressedLayer))
+	require.NoError(t, err)
+	return mutate.MediaType(img, types.OCIManifestSchema1)
+}
+
+func TestExecute_OCIOutputKeepsBaseCompression(t *testing.T) {
+	base := baseWithNonGzipLayers(t)
+	img, err := Execute(t.Context(), Request{BaseImage: base, MediaType: types.OCIManifestSchema1})
+	require.NoError(t, err)
+	original, err := base.Manifest()
+	require.NoError(t, err)
+	got, err := img.Manifest()
+	require.NoError(t, err)
+	require.Len(t, got.Layers, len(original.Layers))
+	for i, d := range original.Layers {
+		assert.Equal(t, d.MediaType, got.Layers[i].MediaType)
+		assert.Equal(t, d.Digest, got.Layers[i].Digest)
+		assert.Equal(t, d.Size, got.Layers[i].Size)
+	}
+}
+
+func TestExecute_DockerOutputGzipsBaseLayers(t *testing.T) {
+	img, err := Execute(t.Context(), Request{BaseImage: baseWithNonGzipLayers(t), MediaType: types.DockerManifestSchema2})
+	require.NoError(t, err)
+	layers, err := img.Layers()
+	require.NoError(t, err)
+	require.Len(t, layers, 2)
+	for _, l := range layers {
+		r, err := l.Compressed()
+		require.NoError(t, err)
+		gz, err := gzip.NewReader(r)
+		require.NoError(t, err)
+		data, err := io.ReadAll(gz)
+		require.NoError(t, err)
+		require.NoError(t, gz.Close())
+		require.NoError(t, r.Close())
+		assert.Equal(t, make([]byte, 1024), data)
 	}
 }

@@ -75,53 +75,32 @@ gib build --target=docker://my-app:latest
 
 The image is loaded into the Docker daemon `DOCKER_HOST` names, as `docker load` would load it.
 
-### Build, reuse and push an OCI directory
+### Build to an OCI directory
 
-```bash
-gib build --target oci://out/base --name base:1
-gib build --from oci://out/base --build-file app.yaml --target oci://out/app --name app:1
-gib push out/app registry.example.com/team/app:1
+```sh
+gib build --target=oci://out/base --name=base:1
+gib build --from=oci://out/base --build-file=app.yaml --target=oci://out/app
+gib push out/app my-registry.example.com/my-app:1.4.0
 ```
 
-`oci://` paths are relative to the working directory unless absolute.
-You can also set `from.image: oci://out/base` in a build file. The
-directory target always produces OCI media types, including when the
-build file defaults to Docker. With the same inputs and `format: OCI`,
-a tar build and a directory build share the same image manifest digest
-and blob bytes. The directory index carries Buildx-style tag and
-platform metadata.
+The `oci://` target always uses OCI media types, even if the build file
+defaults to Docker. Gib writes `oci-layout`, `index.json` and `blobs/` so caches can reuse
+individual blobs. Rebuilding the same tag keeps other tags and old blobs.
+If a build is interrupted, check that no writer is active before removing
+a leftover `index.json.lock`.
 
-For a build cache, declare `index.json`, `oci-layout` and `blobs/` under
-the output directory. Gib creates missing directories, checks existing
-blobs before reusing them and replaces the index last. Rebuilding the
-same name and tag preserves other tags, unrelated files and unreferenced
-blobs. Use a separate directory per build target to keep old content out
-of the cache. Failed writes can leave unreferenced blobs. If a writer is
-killed during an index update, remove a leftover `index.json.lock` only
-after checking that no writer is active.
+For `oci://` and `tar://` bases, `--platform` and `from.platforms` select
+among runnable images (default `linux/amd64`). A single image keeps its
+own platform even if you request another.
 
-For both `tar://` and `oci://` bases, `--platform` and `from.platforms`
-select among multiple runnable images. The default selection is
-`linux/amd64`. If the base has only one runnable image, Gib keeps its
-platform even when a different platform was requested. Attestations
-do not count as runnable images. A base layout must identify one
-image or index unambiguously. To publish separate
-single-platform outputs as one index, pass them in platform order:
-
-```bash
-gib push out/amd64 out/arm64 registry.example.com/team/app:1
-```
-
-### Push an image tarball
+### Push a tarball or OCI directory
 
 ```sh
 gib push my-image.tar my-registry.example.com/my-app:1.4.0
 ```
 
-Build once, push later: `push` builds nothing. It pushes every blob and
-every manifest with the bytes the tarball holds, so the digest the
-registry reports, printed on stdout, is the digest the tarball was
-written with; only the tag is new.
+`gib push` publishes an existing image and prints its digest on stdout.
+For an OCI directory or tarball it preserves the manifest and blob bytes.
 
 - **OCI image layout** (`index.json`, as `gib build`, `crane pull
   --format=oci` or apko write): an `index.json` naming one image pushes
@@ -146,16 +125,14 @@ gib push amd64.tar arm64.tar my-registry.example.com/my-app:1.4.0
 
 Jib lays the same layers on every platform it builds for, so an image
 whose layers differ by platform, a Go program linked for each, is built
-once per platform. `push` given several tarballs, each one image, pushes
-every image with its exact bytes and an image index naming each by the
-platform its config states, in the order given: a Docker manifest list
-of Docker-format images, an OCI index of OCI images. Two images for one
-platform, or images of both formats, are refused. The same images in
-the same order make the same index, so its digest is reproducible.
+once per platform. Given tarballs or directories with one image each,
+`gib push` reads each platform from its image config and publishes the
+images in the order given. Docker images produce a Docker manifest list
+and OCI images produce an OCI index. Mixing formats or repeating a
+platform fails. The same images in the same order give the same digest.
 
-The reference names a tag; one naming a digest is refused, the digest
-being the tarball's. A tarball holding several tagged images is pushed
-only when exactly one of them is tagged in the reference's repository.
+The destination must name a tag. If an input holds several tagged images,
+exactly one must match the destination repository.
 Credentials resolve as for `gib build`.
 
 ### Minimal `jib.yaml`

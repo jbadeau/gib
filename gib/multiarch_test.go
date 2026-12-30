@@ -56,17 +56,16 @@ func TestBuildFilePlatformsForPackedAndUnpackedLayouts(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
-			archive := multiArch(t, dir, test.images...)
-			for _, source := range []string{"tar://" + archive, "oci://" + filepath.Join(dir, "layout")} {
+			layout, archive := multiArch(t, dir, test.images...)
+			for _, source := range []string{"tar://" + archive, "oci://" + layout} {
 				assert.Equal(t, "linux/"+test.want, buildOn(t, dir, source, test.requested), source)
 			}
 		})
 	}
 }
 
-// multiArch writes an OCI image layout of one image per architecture,
-// tarred.
-func multiArch(t *testing.T, dir string, archs ...string) string {
+// multiArch returns the same OCI layout as a directory and a tarball.
+func multiArch(t *testing.T, dir string, archs ...string) (string, string) {
 	t.Helper()
 	idx := mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
 	for _, a := range archs {
@@ -81,40 +80,16 @@ func multiArch(t *testing.T, dir string, archs ...string) string {
 		idx = mutate.AppendManifests(idx, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: a}}})
 	}
 	lay := filepath.Join(dir, "layout")
-	p, err := layout.Write(lay, empty.Index)
+	_, err := layout.Write(lay, idx)
 	require.NoError(t, err)
-	m, err := idx.IndexManifest()
-	require.NoError(t, err)
-	for _, d := range m.Manifests {
-		img, err := idx.Image(d.Digest)
-		require.NoError(t, err)
-		require.NoError(t, p.AppendImage(img, layout.WithPlatform(*d.Platform)))
-	}
 	out := filepath.Join(dir, "base.tar")
 	f, err := os.Create(out)
 	require.NoError(t, err)
 	tw := tar.NewWriter(f)
-	require.NoError(t, filepath.Walk(lay, func(path string, fi os.FileInfo, err error) error {
-		if err != nil || fi.IsDir() {
-			return err
-		}
-		rel, err := filepath.Rel(lay, path)
-		if err != nil {
-			return err
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: 0o644, Size: int64(len(b))}); err != nil {
-			return err
-		}
-		_, err = tw.Write(b)
-		return err
-	}))
+	require.NoError(t, tw.AddFS(os.DirFS(lay)))
 	require.NoError(t, tw.Close())
 	require.NoError(t, f.Close())
-	return out
+	return lay, out
 }
 
 func buildOn(t *testing.T, dir, base, arch string) string {

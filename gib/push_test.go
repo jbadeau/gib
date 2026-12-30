@@ -82,21 +82,7 @@ func tarDir(t *testing.T, dir string) string {
 	f, err := os.Create(out)
 	require.NoError(t, err)
 	tw := tar.NewWriter(f)
-	require.NoError(t, filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return err
-		}
-		rel, _ := filepath.Rel(dir, p)
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Size: int64(len(data)), Mode: 0o644}); err != nil {
-			return err
-		}
-		_, err = tw.Write(data)
-		return err
-	}))
+	require.NoError(t, tw.AddFS(os.DirFS(dir)))
 	require.NoError(t, tw.Close())
 	require.NoError(t, f.Close())
 	return out
@@ -149,21 +135,28 @@ func apkoTar(t *testing.T, idx v1.ImageIndex) string {
 	return tarDir(t, dir)
 }
 
+func checkLayoutPush(t *testing.T, dir string, want v1.Hash) {
+	t.Helper()
+	for kind, path := range map[string]string{"tar": tarDir(t, dir), "directory": dir} {
+		t.Run(kind, func(t *testing.T) {
+			ref := serve(t) + "/acme/base:1.4.0"
+			got, err := push(t, path, ref)
+			require.NoError(t, err)
+			assert.Equal(t, want, got.Digest)
+			assert.Equal(t, want, pushed(t, ref))
+		})
+	}
+}
+
 func TestPush_SingleArchOCILayoutIsPushedAsItsImage(t *testing.T) {
 	img := ociImage(t, "amd64")
 	dir := t.TempDir()
 	p, err := layout.Write(dir, empty.Index)
 	require.NoError(t, err)
 	require.NoError(t, p.AppendImage(img))
-	ref := serve(t) + "/acme/base:1.4.0"
-
-	got, err := push(t, tarDir(t, dir), ref)
-	require.NoError(t, err)
-
 	want, err := img.Digest()
 	require.NoError(t, err)
-	assert.Equal(t, want, got.Digest)
-	assert.Equal(t, want, pushed(t, ref))
+	checkLayoutPush(t, dir, want)
 }
 
 func TestPush_MultiArchLayoutIsPushedAsItsIndex(t *testing.T) {
@@ -172,15 +165,9 @@ func TestPush_MultiArchLayoutIsPushedAsItsIndex(t *testing.T) {
 	p, err := layout.Write(dir, empty.Index)
 	require.NoError(t, err)
 	require.NoError(t, p.AppendIndex(idx))
-	ref := serve(t) + "/acme/base:1.4.0"
-
-	got, err := push(t, tarDir(t, dir), ref)
-	require.NoError(t, err)
-
 	want, err := idx.Digest()
 	require.NoError(t, err)
-	assert.Equal(t, want, got.Digest)
-	assert.Equal(t, want, pushed(t, ref))
+	checkLayoutPush(t, dir, want)
 }
 
 func TestPush_ApkoMultiArchTarIsPushedAsItsIndex(t *testing.T) {
@@ -393,10 +380,13 @@ func TestPushIndex_TheSameImagesMakeTheSameIndex(t *testing.T) {
 
 	first, err := pushIndex(t, host+"/acme/app:1", amd, arm)
 	require.NoError(t, err)
-	second, err := pushIndex(t, host+"/acme/app:2", amd, arm)
+	amdDir, armDir := t.TempDir(), t.TempDir()
+	buildOCI(t, scratchFor("amd64"), amdDir)
+	buildOCI(t, scratchFor("arm64"), armDir)
+	combined, err := pushIndex(t, host+"/acme/app:2", amdDir, armDir)
 	require.NoError(t, err)
-
-	assert.Equal(t, first.Digest, second.Digest)
+	assert.Equal(t, first.Digest, combined.Digest)
+	assert.Equal(t, combined.Digest, pushed(t, host+"/acme/app:2"))
 }
 
 func TestPushIndex_RefusesTwoImagesForOnePlatform(t *testing.T) {
