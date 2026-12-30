@@ -211,9 +211,11 @@ func TestConvert_BaseImageSchemes(t *testing.T) {
 	b, err := build("alpine:3.18")
 	require.NoError(t, err)
 	assert.Len(t, b.GetPlatforms(), 1, "a reference is built for the platforms named")
-	b, err = build("tar://base.tar")
-	require.NoError(t, err)
-	assert.Empty(t, b.GetPlatforms(), "Jib builds a tarball base for none of them")
+	for _, image := range []string{"tar://base.tar", "oci://base"} {
+		b, err = build(image)
+		require.NoError(t, err)
+		assert.Empty(t, b.GetPlatforms(), "local platforms only apply when selecting from an index")
+	}
 }
 
 // TestConvert_RegistryScratchIsScratch builds registry://scratch with no

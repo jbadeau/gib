@@ -100,10 +100,12 @@ of the cache. Failed writes can leave unreferenced blobs. If a writer is
 killed during an index update, remove a leftover `index.json.lock` only
 after checking that no writer is active.
 
-A directory can hold a multi-platform index. Use `--platform linux/arm64`
-to select a base. A single runnable image supplies its own platform. For
-multiple platforms the default is `linux/amd64`. A base directory must
-identify one image or index unambiguously. To publish separate
+For both `tar://` and `oci://` bases, `--platform` and `from.platforms`
+select among multiple runnable images. The default selection is
+`linux/amd64`. If the base has only one runnable image, Gib keeps its
+platform even when a different platform was requested. Attestations
+do not count as runnable images. A base layout must identify one
+image or index unambiguously. To publish separate
 single-platform outputs as one index, pass them in platform order:
 
 ```bash

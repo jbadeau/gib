@@ -137,11 +137,6 @@ func (b *ContainerBuilder) AddPlatform(architecture, os string) *ContainerBuilde
 // or linux/amd64, Jib's default, when none is.
 func (b *ContainerBuilder) targetPlatforms() []v1.Platform {
 	if len(b.platforms) == 0 {
-		// An OCI directory can supply its own default platform. Keep
-		// an explicit linux/amd64 request distinguishable from no request.
-		if _, ok := b.source.(ociSource); ok {
-			return nil
-		}
 		return []v1.Platform{{OS: "linux", Architecture: "amd64"}}
 	}
 	out := make([]v1.Platform, len(b.platforms))

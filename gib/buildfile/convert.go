@@ -109,9 +109,8 @@ func Convert(spec *BuildFileSpec, contextDir string, opts *ConvertOptions) (*gib
 }
 
 // baseImageBuilder resolves tar:// and oci:// paths from the working
-// directory. Registry images, scratch and OCI directories honor the
-// requested platforms. Jib ignores platforms for single-image tarballs
-// and docker:// bases.
+// directory. For either local source, platforms select from an index
+// but leave a single image alone, as Jib does for tarballs.
 func baseImageBuilder(from *BaseImageSpec, opts *ConvertOptions) (*gib.ContainerBuilder, error) {
 	if from == nil {
 		return gib.FromScratch(), nil
@@ -123,18 +122,20 @@ func baseImageBuilder(from *BaseImageSpec, opts *ConvertOptions) (*gib.Container
 		}
 		return gib.FromImage(gib.DockerDaemonSource(ref)), nil
 	}
-	if p, ok := strings.CutPrefix(image, "tar://"); ok {
+	if scheme, path, ok := strings.Cut(image, "://"); ok && (scheme == "tar" || scheme == "oci") {
 		var platforms []gib.Platform
 		for _, pl := range from.Platforms {
 			platforms = append(platforms, gib.Platform{Architecture: pl.Architecture, OS: pl.OS})
 		}
-		return gib.FromImage(gib.TarSource(p, gib.WithIndexPlatforms(platforms...))), nil
+		selectPlatforms := gib.WithIndexPlatforms(platforms...)
+		if scheme == "oci" {
+			return gib.FromImage(gib.OCISource(path, selectPlatforms)), nil
+		}
+		return gib.FromImage(gib.TarSource(path, selectPlatforms)), nil
 	}
 	ref := strings.TrimPrefix(image, "registry://")
 	var builder *gib.ContainerBuilder
-	if dir, ok := strings.CutPrefix(image, "oci://"); ok {
-		builder = gib.FromImage(gib.OCISource(dir))
-	} else if ref == "scratch" {
+	if ref == "scratch" {
 		builder = gib.FromScratch()
 	} else {
 		if _, err := name.ParseReference(ref); err != nil {

@@ -38,20 +38,29 @@ func TestABuildFilesPlatformsLeaveASingleImageTarballAlone(t *testing.T) {
 	base := filepath.Join(dir, "base.tar")
 	require.NoError(t, tarball.WriteToFile(base, tag, img))
 
-	got := buildOn(t, dir, base, "arm64")
+	got := buildOn(t, dir, "tar://"+base, "arm64")
 
 	assert.Equal(t, "linux/amd64", got)
 }
 
-// A build file's platforms choose from a tarball base of several, an
-// OCI image layout with an index as apko writes one: each is built on
-// the index's image for it.
-func TestABuildFilesPlatformChoosesFromAMultiArchTarball(t *testing.T) {
-	dir := t.TempDir()
-	base := multiArch(t, dir, "amd64", "arm64")
-
-	for _, arch := range []string{"amd64", "arm64"} {
-		assert.Equal(t, "linux/"+arch, buildOn(t, dir, base, arch))
+func TestBuildFilePlatformsForPackedAndUnpackedLayouts(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		images          []string
+		requested, want string
+	}{
+		{"single amd64", []string{"amd64"}, "arm64", "amd64"},
+		{"single arm64", []string{"arm64"}, "amd64", "arm64"},
+		{"select amd64", []string{"amd64", "arm64"}, "amd64", "amd64"},
+		{"select arm64", []string{"amd64", "arm64"}, "arm64", "arm64"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			archive := multiArch(t, dir, test.images...)
+			for _, source := range []string{"tar://" + archive, "oci://" + filepath.Join(dir, "layout")} {
+				assert.Equal(t, "linux/"+test.want, buildOn(t, dir, source, test.requested), source)
+			}
+		})
 	}
 }
 
@@ -111,7 +120,7 @@ func multiArch(t *testing.T, dir string, archs ...string) string {
 func buildOn(t *testing.T, dir, base, arch string) string {
 	t.Helper()
 	file := filepath.Join(dir, "jib.yaml")
-	require.NoError(t, os.WriteFile(file, []byte("apiVersion: jib/v1alpha1\nkind: BuildFile\nfrom:\n  image: tar://"+base+
+	require.NoError(t, os.WriteFile(file, []byte("apiVersion: jib/v1alpha1\nkind: BuildFile\nfrom:\n  image: "+base+
 		"\n  platforms: [{architecture: "+arch+", os: linux}]\n"), 0o644))
 	spec, err := buildfile.Parse(file, nil)
 	require.NoError(t, err)

@@ -167,10 +167,12 @@ func TestOCIDirectoryUnnamedAndExplicitPlatform(t *testing.T) {
 	raw, err := json.Marshal(idx)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.json"), raw, 0o644))
-	_, err = FromImage(OCISource(dir)).Containerize(t.Context(), ToOCI(t.TempDir()))
-	require.NoError(t, err)
-	_, err = FromImage(OCISource(dir)).AddPlatform("amd64", "linux").Containerize(t.Context(), ToOCI(t.TempDir()))
-	require.ErrorContains(t, err, "linux/arm64")
+	requested := WithIndexPlatforms(Platform{Architecture: "amd64", OS: "linux"})
+	for _, src := range []ImageSource{OCISource(dir, requested), TarSource(tarDir(t, dir), requested)} {
+		result, err := FromImage(src).Containerize(t.Context(), ToOCI(t.TempDir()))
+		require.NoError(t, err)
+		require.Equal(t, d.Digest, result.Digest)
+	}
 }
 
 func TestOCIDirectoryConcurrentTags(t *testing.T) {
