@@ -19,13 +19,13 @@ import (
 // ContainerizerOption configures a Containerizer.
 type ContainerizerOption func(*Containerizer)
 
-// Containerizer writes a built image to a target: a registry, a tarball
+// Containerizer writes a built image to a target: a registry, a tarball, an OCI directory
 // or the Docker daemon.
 type Containerizer struct {
-	targetType     string // "registry", "tar" or "docker"
+	targetType     string // "registry", "tar", "oci" or "docker"
 	registryRef    string
-	tarPath        string
-	tarImageName   string
+	localPath      string
+	localName      string
 	additionalTags []string
 	creds          credentials
 	settings       registrySettings
@@ -70,7 +70,15 @@ func ToRegistry(ref string, opts ...ContainerizerOption) *Containerizer {
 // ToTar creates a Containerizer that writes a tar file.
 func ToTar(path string, opts ...ContainerizerOption) *Containerizer {
 	c := newContainerizer("tar", opts)
-	c.tarPath = path
+	c.localPath = path
+	return c
+}
+
+// ToOCI writes an OCI image layout to a directory, creating it if needed.
+// WithImageName sets the name recorded in index.json.
+func ToOCI(path string, opts ...ContainerizerOption) *Containerizer {
+	c := newContainerizer("oci", opts)
+	c.localPath = path
 	return c
 }
 
@@ -180,25 +188,30 @@ func WithRegistryMirrors(registry string, mirrors ...string) ContainerizerOption
 
 // WithTarImageName sets the image name used inside the tar manifest.
 func WithTarImageName(imageName string) ContainerizerOption {
-	return func(c *Containerizer) { c.tarImageName = imageName }
+	return WithImageName(imageName)
+}
+
+// WithImageName names the image in a tarball or OCI directory.
+func WithImageName(imageName string) ContainerizerOption {
+	return func(c *Containerizer) { c.localName = imageName }
 }
 
 // Description returns a human-readable description of the target.
 func (c *Containerizer) Description() string {
-	if c.targetType == "tar" {
-		return c.tarPath
+	if c.targetType == "tar" || c.targetType == "oci" {
+		return c.localPath
 	}
 	return c.registryRef
 }
 
 // reference is the image the target names: the registry or Docker
-// reference, or a tarball's image name.
+// reference, or the name in a local image.
 func (c *Containerizer) reference() (reference, error) {
-	if c.targetType == "tar" {
-		if c.tarImageName == "" {
+	if c.targetType == "tar" || c.targetType == "oci" {
+		if c.localName == "" {
 			return parseReference("gib/image")
 		}
-		return parseReference(c.tarImageName)
+		return parseReference(c.localName)
 	}
 	return parseReference(c.registryRef)
 }
@@ -207,6 +220,9 @@ func (c *Containerizer) reference() (reference, error) {
 // reference it does not parse, a credential helper path that does not
 // exist, or an invalid additional tag.
 func (c *Containerizer) Validate() error {
+	if c.targetType == "oci" && c.localPath == "" {
+		return errors.New("missing OCI directory path")
+	}
 	if _, err := c.reference(); err != nil {
 		return err
 	}
@@ -262,12 +278,14 @@ func (c *Containerizer) write(ctx context.Context, images []v1.Image) (*Containe
 			return c.writeManifestList(ctx, ref, tags, images)
 		}
 		return c.writeRegistry(ctx, ref, tags, images[0])
+	case "oci":
+		return c.writeOCI(ctx, ref, tags, images)
 	case "tar":
 		if len(images) > 1 {
 			return nil, errors.New("multi-platform image building not supported when building a local tar image")
 		}
 		c.settings.log.log(LevelProgress, "Building image to tar file...")
-		if err := writeImageTar(c.tarPath, repoTags(ref, tags), ref.withQualifierString(), images[0]); err != nil {
+		if err := writeImageTar(c.localPath, repoTags(ref, tags), ref.withQualifierString(), images[0]); err != nil {
 			return nil, fmt.Errorf("writing tar: %w", err)
 		}
 		return local(ref, tags, images[0])
@@ -311,14 +329,7 @@ func qualified(ref reference, tag string, insecure bool) (name.Reference, error)
 	return repo.Tag(tag), nil
 }
 
-// writeManifestList pushes every image by its digest and, under every
-// tag, the manifest list naming each with its platform, as Jib pushes a
-// multi-platform image. Docker-format images make a Docker manifest
-// list; OCI-format images, for which Jib builds none, an OCI image
-// index. The list's digest is the container's digest and its image ID,
-// as Jib reports it.
-func (c *Containerizer) writeManifestList(ctx context.Context, ref reference, tags []string, images []v1.Image) (*Container, error) {
-	opts := c.registryOptions(ctx, ref)
+func manifestList(images []v1.Image) (v1.ImageIndex, error) {
 	listType := types.DockerManifestList
 	var adds []mutate.IndexAddendum
 	for _, img := range images {
@@ -338,7 +349,21 @@ func (c *Containerizer) writeManifestList(ctx context.Context, ref reference, ta
 			Platform:  &v1.Platform{Architecture: cfg.Architecture, OS: cfg.OS},
 		}})
 	}
-	list := mutate.AppendManifests(mutate.IndexMediaType(empty.Index, listType), adds...)
+	return mutate.AppendManifests(mutate.IndexMediaType(empty.Index, listType), adds...), nil
+}
+
+// writeManifestList pushes every image by its digest and, under every
+// tag, the manifest list naming each with its platform, as Jib pushes a
+// multi-platform image. Docker-format images make a Docker manifest
+// list; OCI-format images, for which Jib builds none, an OCI image
+// index. The list's digest is the container's digest and its image ID,
+// as Jib reports it.
+func (c *Containerizer) writeManifestList(ctx context.Context, ref reference, tags []string, images []v1.Image) (*Container, error) {
+	opts := c.registryOptions(ctx, ref)
+	list, err := manifestList(images)
+	if err != nil {
+		return nil, err
+	}
 	for _, tag := range tags {
 		r, err := qualified(ref, tag, c.settings.allowInsecure)
 		if err != nil {

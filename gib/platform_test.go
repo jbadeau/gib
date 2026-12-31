@@ -2,11 +2,14 @@ package gib
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
@@ -192,4 +195,52 @@ func TestPlatform_AMultiArchTarballBaseGivesEachPlatformItsImage(t *testing.T) {
 	m, err := idx.IndexManifest()
 	require.NoError(t, err)
 	assert.Len(t, m.Manifests, 2)
+}
+
+func TestPlatform_NestedIndexSelectsTheSameImagePackedOrUnpacked(t *testing.T) {
+	dir := t.TempDir()
+	built := buildOCI(t, scratchFor("amd64", "arm64"), dir)
+	idx, err := layout.ImageIndexFromPath(dir)
+	require.NoError(t, err)
+	child, err := idx.ImageIndex(built.Digest)
+	require.NoError(t, err)
+	m, err := child.IndexManifest()
+	require.NoError(t, err)
+	require.Len(t, m.Manifests, 2)
+	assert.Equal(t, types.OCIImageIndex, m.MediaType)
+	arm := WithIndexPlatforms(Platform{OS: "linux", Architecture: "arm64"})
+	for _, src := range []ImageSource{TarSource(tarDir(t, dir), arm), OCISource(dir, arm)} {
+		result := buildOCI(t, FromImage(src), t.TempDir())
+		assert.Equal(t, m.Manifests[1].Digest, result.Digest)
+	}
+}
+
+func TestPlatform_AttestationsDoNotCountAsAnotherPlatform(t *testing.T) {
+	dir := t.TempDir()
+	built := buildOCI(t, scratchFor("arm64"), dir)
+	idx := ociIndex(t, dir)
+	idx.Manifests = append(idx.Manifests, v1.Descriptor{
+		Digest: built.ImageID, MediaType: types.OCIManifestSchema1,
+		Platform:    &v1.Platform{OS: "unknown", Architecture: "unknown"},
+		Annotations: map[string]string{"vnd.docker.reference.type": "attestation-manifest"},
+	})
+	raw, err := json.Marshal(idx)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.json"), raw, 0o644))
+	amd := WithIndexPlatforms(Platform{OS: "linux", Architecture: "amd64"})
+	for _, src := range []ImageSource{OCISource(dir, amd), TarSource(tarDir(t, dir), amd)} {
+		result := buildOCI(t, FromImage(src), t.TempDir())
+		assert.Equal(t, built.Digest, result.Digest)
+	}
+}
+
+func TestPlatform_NamedImagesOnDifferentPlatformsAreSelectable(t *testing.T) {
+	dir := t.TempDir()
+	buildOCI(t, scratchFor("amd64"), dir, WithImageName("app:amd64"))
+	arm := buildOCI(t, scratchFor("arm64"), dir, WithImageName("app:arm64"))
+	selectArm := WithIndexPlatforms(Platform{OS: "linux", Architecture: "arm64"})
+	for _, src := range []ImageSource{OCISource(dir, selectArm), TarSource(tarDir(t, dir), selectArm)} {
+		got := buildOCI(t, FromImage(src), t.TempDir())
+		assert.Equal(t, arm.Digest, got.Digest)
+	}
 }

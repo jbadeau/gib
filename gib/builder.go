@@ -240,12 +240,9 @@ func (b *ContainerBuilder) Containerize(ctx context.Context, target *Containeriz
 	}
 
 	// Determine media type
-	var mediaType types.MediaType
-	switch b.format {
-	case OCIFormat:
+	mediaType := types.DockerManifestSchema2
+	if b.format == OCIFormat || target.targetType == "oci" {
 		mediaType = types.OCIManifestSchema1
-	default:
-		mediaType = types.DockerManifestSchema2
 	}
 
 	req := build.Request{
