@@ -208,7 +208,7 @@ func TestConvert_BaseImageSchemes(t *testing.T) {
 		assert.ErrorContains(t, err, "Invalid image reference", image)
 	}
 
-	for _, image := range []string{"alpine:3.18", "tar://base.tar", "oci://base"} {
+	for _, image := range []string{"alpine:3.18", "docker://alpine:3.18", "tar://base.tar", "oci://base"} {
 		b, err := build(image)
 		require.NoError(t, err)
 		assert.Equal(t, []gib.Platform{{Architecture: "arm64", OS: "linux"}}, b.GetPlatforms(), image)

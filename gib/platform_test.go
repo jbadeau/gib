@@ -17,10 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These are Jib's platform rules, from its PlatformChecker,
-// PullBaseImageStep and StepsRunner: what Jib builds, gib builds the
-// same; where Jib refuses, gib refuses with Jib's message.
-
 func scratchFor(platforms ...string) *ContainerBuilder {
 	b := FromScratch().SetEntrypoint("/app")
 	for _, p := range platforms {
@@ -58,13 +54,25 @@ func TestPlatform_ATarballTargetTakesOnePlatform(t *testing.T) {
 	require.EqualError(t, err, "multi-platform image building not supported when building a local tar image")
 }
 
-func TestPlatform_LocalBaseRequiresEveryRequestedPlatform(t *testing.T) {
+func TestPlatform_SingleImageRequiresEveryRequestedPlatform(t *testing.T) {
 	dir := t.TempDir()
 	buildOCI(t, scratchFor("arm64"), dir)
 	tar, err := tarOf(t, scratchFor("arm64"))
 	require.NoError(t, err)
-	for _, source := range []ImageSource{TarSource(tar), OCISource(dir)} {
-		_, err := tarOf(t, FromImage(source).AddPlatform("arm64", "linux").AddPlatform("amd64", "linux"))
+	img, err := tarball.ImageFromPath(tar, nil)
+	require.NoError(t, err)
+	ref, err := name.ParseReference(serve(t) + "/acme/base:1")
+	require.NoError(t, err)
+	require.NoError(t, remote.Write(ref, img))
+
+	for _, source := range []ImageSource{RegistrySource(ref.Name()), TarSource(tar), OCISource(dir)} {
+		file, err := tarOf(t, FromImage(source))
+		require.NoError(t, err)
+		out, err := tarball.ImageFromPath(file, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "linux/arm64", platformOf(t, out))
+
+		_, err = tarOf(t, FromImage(source).AddPlatform("arm64", "linux").AddPlatform("amd64", "linux"))
 		require.ErrorContains(t, err, "linux/amd64")
 		_, err = tarOf(t, FromImage(source).AddPlatform("arm64", "windows"))
 		require.ErrorContains(t, err, "windows/arm64")

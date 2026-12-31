@@ -85,10 +85,6 @@ gib build --from=oci://out/base --build-file=app.yaml --target=oci://out/app
 The `oci://` target always writes OCI images. Rebuilding a tag keeps
 other tags and existing blobs.
 
-For `oci://` and `tar://` bases, every requested platform must be present.
-By default, Gib uses a single image’s platform or selects `linux/amd64`
-from a multi-platform base.
-
 ### Push a tarball or OCI directory
 
 ```sh
@@ -266,6 +262,11 @@ Without credentials given, they are found where Jib finds them: Podman's
 for `amazonaws.com`, and Google's Application Default Credentials.
 Registry mirrors are read from Jib's global `config.json`, and then from
 `registries.conf` (see [Registry mirrors](#registry-mirrors)).
+
+The base image must provide every requested platform, including an
+explicit `linux/amd64`. Without a request, Gib inherits a single image’s
+platform and defaults to `linux/amd64` for registry indexes and
+multi-platform layouts.
 
 Run `gib build --help` for the full list of options.
 
