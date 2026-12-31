@@ -3,7 +3,6 @@ package gib
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,24 +32,30 @@ type base struct {
 	platform v1.Platform
 }
 
-// single is the base a single image is for platforms, as Jib's
-// PlatformChecker allows it: only for one platform, and only for the one
-// it was built for, unless that platform is linux/amd64, which is Jib's
-// default and so may not have been named at all.
-func single(img v1.Image, platforms []v1.Platform, name string) ([]base, error) {
-	if len(platforms) != 1 {
-		return nil, fmt.Errorf("cannot build for multiple platforms since the base image '%s' is not a manifest list.", name) //nolint:staticcheck // Jib's message, word for word
+func platformsOrDefault(platforms []v1.Platform) []v1.Platform {
+	if len(platforms) == 0 {
+		return []v1.Platform{{OS: "linux", Architecture: "amd64"}}
 	}
-	p := platforms[0]
+	return platforms
+}
+
+// A single image determines the platform only when none was requested.
+// In particular, an explicit linux/amd64 must match like any other pair.
+func single(img v1.Image, requested []v1.Platform, name string) ([]base, error) {
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return nil, err
 	}
-	if (p.Architecture != cfg.Architecture || p.OS != cfg.OS) && (p.Architecture != "amd64" || p.OS != "linux") {
-		return nil, fmt.Errorf("the configured platform (%s/%s) doesn't match the platform (%s/%s) of the base image (%s)",
-			p.Architecture, p.OS, cfg.Architecture, cfg.OS, name)
+	actual := v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture}
+	for _, p := range requested {
+		if p.OS != actual.OS || p.Architecture != actual.Architecture {
+			return nil, fmt.Errorf("%s: requested platform %s is unavailable, base image is %s", name, p.String(), actual.String())
+		}
 	}
-	return []base{{image: img, platform: p}}, nil
+	if actual.OS == "" && actual.Architecture == "" {
+		actual = platformsOrDefault(nil)[0]
+	}
+	return []base{{image: img, platform: actual}}, nil
 }
 
 // listed are the images a manifest list holds for platforms, matched by
@@ -60,12 +65,16 @@ func listed(idx v1.ImageIndex, platforms []v1.Platform, name string) ([]base, er
 	if err != nil {
 		return nil, err
 	}
+	return listedImages(idx, m.Manifests, platforms, name)
+}
+
+func listedImages(idx v1.ImageIndex, manifests []v1.Descriptor, platforms []v1.Platform, name string) ([]base, error) {
 	var out []base
-	for _, p := range platforms {
+	for _, p := range platformsOrDefault(platforms) {
 		var found *v1.Descriptor
-		for i, d := range m.Manifests {
+		for i, d := range manifests {
 			if d.Platform != nil && d.Platform.OS == p.OS && d.Platform.Architecture == p.Architecture {
-				found = &m.Manifests[i]
+				found = &manifests[i]
 				break
 			}
 		}
@@ -262,47 +271,68 @@ func unauthorized(err error) bool {
 	return errors.As(err, &t) && (t.StatusCode == http.StatusUnauthorized || t.StatusCode == http.StatusForbidden)
 }
 
-type tarSource struct {
-	path      string
-	platforms []v1.Platform
+type localSource struct {
+	path           string
+	directory      bool
+	indexPlatforms []v1.Platform
 }
 
-// TarSourceOption configures a TarSource.
-type TarSourceOption func(*tarSource)
+// LocalSourceOption configures a tarball or OCI directory base.
+type LocalSourceOption func(*localSource)
 
-// WithIndexPlatforms names the platforms to build when the tarball
-// holds an index of several images, as apko writes a multi-arch image:
-// one image each, from the index's image for that platform. A tarball
-// of one image is unaffected, as a Jib build file's platforms leave its
-// tarball base alone.
-func WithIndexPlatforms(platforms ...Platform) TarSourceOption {
-	return func(s *tarSource) {
+// TarSourceOption is retained for callers of TarSource.
+type TarSourceOption = LocalSourceOption
+
+// WithIndexPlatforms requests platforms from a local source. Every
+// requested platform must be present, even for a single-image base.
+func WithIndexPlatforms(platforms ...Platform) LocalSourceOption {
+	return func(s *localSource) {
 		for _, p := range platforms {
-			s.platforms = append(s.platforms, v1.Platform{OS: p.OS, Architecture: p.Architecture})
+			s.indexPlatforms = append(s.indexPlatforms, v1.Platform{OS: p.OS, Architecture: p.Architecture})
 		}
 	}
 }
 
-// TarSource creates an ImageSource that reads from a tar file.
+// TarSource reads a docker-save archive or a tarred OCI layout.
 func TarSource(path string, opts ...TarSourceOption) ImageSource {
-	s := &tarSource{path: path}
-	for _, o := range opts {
-		o(s)
+	return newLocalSource(path, false, opts)
+}
+
+// OCISource reads an unpacked OCI layout.
+func OCISource(path string, opts ...LocalSourceOption) ImageSource {
+	return newLocalSource(path, true, opts)
+}
+
+func newLocalSource(path string, directory bool, opts []LocalSourceOption) *localSource {
+	s := &localSource{path: path, directory: directory}
+	for _, opt := range opts {
+		opt(s)
 	}
 	return s
 }
 
-func (s *tarSource) description() string { return s.path }
+func (s *localSource) description() string { return s.path }
 
-func (s *tarSource) check() error { return nil }
+func (s *localSource) check() error {
+	if s.directory && s.path == "" {
+		return errors.New("missing OCI directory path")
+	}
+	return nil
+}
 
-// resolve reads a docker-save archive of one image as Jib does, by its
-// manifest.json. Any other tarball holding an OCI image layout, as gib
-// writes an OCI-format image and apko an image of several
-// architectures, is read by its index.json: an index of several images
-// is a manifest list, each platform built on its own image, and any
-// other a single image.
-func (s *tarSource) resolve(_ context.Context, platforms []v1.Platform, _ registrySettings) ([]base, error) {
+func (s *localSource) resolve(_ context.Context, platforms []v1.Platform, _ registrySettings) ([]base, error) {
+	if len(s.indexPlatforms) > 0 {
+		platforms = s.indexPlatforms
+	}
+	if s.directory {
+		a, err := openOCI(s.path)
+		if err != nil {
+			return nil, err
+		}
+		return s.layoutBases(a, a.directoryIndex, platforms)
+	}
+
+	// Prefer manifest.json for docker-save archives, as Jib does.
 	img, err := tarball.ImageFromPath(s.path, nil)
 	if err == nil {
 		return single(img, platforms, s.path)
@@ -319,38 +349,75 @@ func (s *tarSource) resolve(_ context.Context, platforms []v1.Platform, _ regist
 	if err != nil {
 		return nil, err
 	}
-	m, err := v1.ParseIndexManifest(bytes.NewReader(raw))
+	return s.layoutBases(a, raw, platforms)
+}
+
+// Buildx may wrap a platform index in a single named descriptor and
+// list attestations alongside images. Count only runnable images.
+func (s *localSource) layoutBases(a *archive, raw []byte, platforms []v1.Platform) ([]base, error) {
+	var idx v1.ImageIndex = &rawIndex{a: a, raw: raw, mediaType: types.OCIImageIndex}
+	m, err := idx.IndexManifest()
 	if err != nil {
 		return nil, fmt.Errorf("index.json: %w", err)
 	}
-	if len(m.Manifests) > 1 && len(s.platforms) > 0 {
-		platforms = s.platforms
+	runnable := baseDescriptors(m.Manifests)
+	if len(runnable) == 1 && runnable[0].MediaType.IsIndex() {
+		idx, err = idx.ImageIndex(runnable[0].Digest)
+		if err != nil {
+			return nil, err
+		}
+		m, err = idx.IndexManifest()
+		if err != nil {
+			return nil, err
+		}
+		runnable = baseDescriptors(m.Manifests)
 	}
-	return layoutBases(a, m, platforms, s.path)
+	if len(runnable) > 1 && len(tagged(runnable)) > 0 && !distinctPlatforms(runnable) {
+		return nil, fmt.Errorf("%s: multiple named images in OCI layout", s.path)
+	}
+	switch len(runnable) {
+	case 0:
+		return nil, fmt.Errorf("%s: no runnable image in OCI layout", s.path)
+	case 1:
+		img, err := idx.Image(runnable[0].Digest)
+		if err != nil {
+			return nil, err
+		}
+		return single(img, platforms, s.path)
+	}
+	return listedImages(idx, runnable, platforms, s.path)
 }
 
-// layoutBases are the bases an OCI image layout's index names: the one
-// image it names, or what the index it names holds for platforms.
-func layoutBases(a *archive, m *v1.IndexManifest, platforms []v1.Platform, name string) ([]base, error) {
-	if len(m.Manifests) != 1 {
-		return listed(&rawIndex{a: a, raw: mustJSON(m), mediaType: types.OCIImageIndex}, platforms, name)
+// Ignore attestations before counting tags or deciding whether a
+// descriptor is the sole index wrapping the images.
+func baseDescriptors(ds []v1.Descriptor) []v1.Descriptor {
+	var out []v1.Descriptor
+	for _, d := range ds {
+		if d.Annotations["vnd.docker.reference.type"] == "attestation-manifest" {
+			continue
+		}
+		if d.MediaType.IsImage() || d.MediaType.IsIndex() {
+			out = append(out, d)
+		}
 	}
-	t, err := a.manifest(m.Manifests[0])
-	if err != nil {
-		return nil, err
-	}
-	switch t := t.(type) {
-	case v1.Image:
-		return single(t, platforms, name)
-	case *rawIndex:
-		return listed(t, platforms, name)
-	}
-	return nil, fmt.Errorf("%s is neither an image nor an index", m.Manifests[0].Digest)
+	return collapseAliases(out)
 }
 
-func mustJSON(m *v1.IndexManifest) []byte {
-	b, _ := json.Marshal(m)
-	return b
+// A flat index may name each platform's image separately. A platform
+// selection is unambiguous only if it identifies a single image.
+func distinctPlatforms(ds []v1.Descriptor) bool {
+	seen := map[Platform]bool{}
+	for _, d := range ds {
+		if d.Platform == nil || !d.MediaType.IsImage() {
+			return false
+		}
+		p := Platform{OS: d.Platform.OS, Architecture: d.Platform.Architecture}
+		if seen[p] {
+			return false
+		}
+		seen[p] = true
+	}
+	return true
 }
 
 type scratchSource struct{}
@@ -363,6 +430,7 @@ func (s *scratchSource) check() error { return nil }
 // scratch: each image takes its platform from what it is built for.
 func (s *scratchSource) resolve(_ context.Context, platforms []v1.Platform, settings registrySettings) ([]base, error) {
 	settings.log.log(LevelProgress, "Getting scratch base image...")
+	platforms = platformsOrDefault(platforms)
 	out := make([]base, len(platforms))
 	for i, p := range platforms {
 		out[i] = base{image: empty.Image, platform: p}

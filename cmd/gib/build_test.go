@@ -137,16 +137,20 @@ func TestBuild_WritesATarballAndItsMetadataAsJibDoes(t *testing.T) {
 // --from, a gib extension, builds on another base than the build file
 // names: the base a sandbox was handed, for one.
 func TestBuild_FromReplacesTheBuildFilesBase(t *testing.T) {
-	dir := project(t, appBuildFile)
-	code, _, errOut := runGib(t, dir, "", "build", "-t", "tar://base.tar", "--name", "base", "-c", "p")
-	require.Equal(t, 0, code, errOut)
+	for scheme, file := range map[string]string{"tar://": "base.tar", "oci://": "base"} {
+		t.Run(scheme+file, func(t *testing.T) {
+			dir := project(t, appBuildFile)
+			base := scheme + file
+			code, _, errOut := runGib(t, dir, "", "build", "-t", base, "--name", "base", "-c", "p")
+			require.Zero(t, code, errOut)
 
-	code, _, errOut = runGib(t, dir, "", "build", "-t", "tar://o.tar", "--name", "app", "-c", "p", "--from", "tar://"+filepath.Join(dir, "base.tar"))
-
-	require.Equal(t, 0, code, errOut)
-	var m []struct{ Layers []string }
-	require.NoError(t, json.Unmarshal(tarFile(t, filepath.Join(dir, "o.tar"), "manifest.json"), &m))
-	assert.Len(t, m[0].Layers, 2, "the base's layer and the app's")
+			code, _, errOut = runGib(t, dir, "", "build", "-t", "tar://o.tar", "--name", "app", "-c", "p", "--from", scheme+filepath.Join(dir, file))
+			require.Zero(t, code, errOut)
+			var m []struct{ Layers []string }
+			require.NoError(t, json.Unmarshal(tarFile(t, filepath.Join(dir, "o.tar"), "manifest.json"), &m))
+			assert.Len(t, m[0].Layers, 2, "the base's layer and the app's")
+		})
+	}
 }
 
 // --platform, a gib extension, builds for one platform in place of the

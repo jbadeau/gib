@@ -75,29 +75,26 @@ gib build --target=docker://my-app:latest
 
 The image is loaded into the Docker daemon `DOCKER_HOST` names, as `docker load` would load it.
 
-### Push an image tarball
+### Build to an OCI directory
+
+```sh
+gib build --target=oci://out/base --name=base:1
+gib build --from=oci://out/base --build-file=app.yaml --target=oci://out/app
+```
+
+The `oci://` target always writes OCI images. Rebuilding a tag keeps
+other tags and existing blobs.
+
+### Push a tarball or OCI directory
 
 ```sh
 gib push my-image.tar my-registry.example.com/my-app:1.4.0
+gib push out/app my-registry.example.com/my-app:1.4.0
 ```
 
-Build once, push later: `push` builds nothing. It pushes every blob and
-every manifest with the bytes the tarball holds, so the digest the
-registry reports, printed on stdout, is the digest the tarball was
-written with; only the tag is new.
-
-- **OCI image layout** (`index.json`, as `gib build`, `crane pull
-  --format=oci` or apko write): an `index.json` naming one image pushes
-  that image; one naming an index pushes the index, children and all.
-  Blobs are found by their content wherever the tarball keeps them, so
-  apko's tarball, whose `index.json` is itself the index of every
-  architecture it built, is pushed as that multi-arch index.
-- **docker-save archive** (`manifest.json` only): the config and layers
-  are pushed as they are, under the Docker schema 2 manifest describing
-  them, the manifest `crane push` or a registry pull of `docker load`'s
-  image would carry. An archive of compressed layers pushes those bytes;
-  one of uncompressed layers has them compressed first, so its digest is
-  that of the compressed image.
+`gib push` prints the published digest. It preserves OCI manifests and
+blobs, including multi-platform indexes. For Docker save archives, it
+creates a Docker schema 2 manifest and compresses any uncompressed layers.
 
 ### Push an image for each platform as one index
 
@@ -107,18 +104,12 @@ gib build --target=tar://arm64.tar --parameter=arch=arm64 --platform=linux/arm64
 gib push amd64.tar arm64.tar my-registry.example.com/my-app:1.4.0
 ```
 
-Jib lays the same layers on every platform it builds for, so an image
-whose layers differ by platform, a Go program linked for each, is built
-once per platform. `push` given several tarballs, each one image, pushes
-every image with its exact bytes and an image index naming each by the
-platform its config states, in the order given: a Docker manifest list
-of Docker-format images, an OCI index of OCI images. Two images for one
-platform, or images of both formats, are refused. The same images in
-the same order make the same index, so its digest is reproducible.
+Pass one image per platform as a tarball or directory. Input order
+determines the order in the published index and affects its digest.
+Gib rejects duplicate platforms and mixed Docker and OCI formats.
 
-The reference names a tag; one naming a digest is refused, the digest
-being the tarball's. A tarball holding several tagged images is pushed
-only when exactly one of them is tagged in the reference's repository.
+The destination must name a tag. If an input holds several tagged images,
+exactly one must match the destination repository.
 Credentials resolve as for `gib build`.
 
 ### Minimal `jib.yaml`
@@ -248,8 +239,8 @@ for an image built once per platform.
 
 | Option | Description |
 |---|---|
-| `-t, --target` | **(required)** Target image: a reference, `registry://<ref>`, `docker://<ref>` or `tar://<path>` |
-| `--name` | The image's name in a tarball (required with `tar://`) |
+| `-t, --target` | **(required)** Target image: a reference, `registry://<ref>`, `docker://<ref>`, `tar://<path>` or `oci://<directory>` |
+| `--name` | Image name (required with `tar://`, optional with `oci://`, which defaults to an unnamed `latest` tag) |
 | `--from` | The base image, in place of the build file's `from.image` (gib only) |
 | `--platform` | The one platform, `os/arch`, to build for, in place of the build file's `from.platforms` (gib only) |
 | `-b, --build-file` | Build file path (default: `<context>/jib.yaml`) |
@@ -272,10 +263,15 @@ for `amazonaws.com`, and Google's Application Default Credentials.
 Registry mirrors are read from Jib's global `config.json`, and then from
 `registries.conf` (see [Registry mirrors](#registry-mirrors)).
 
+The base image must provide every requested platform, including an
+explicit `linux/amd64`. Without a request, Gib inherits a single image’s
+platform and defaults to `linux/amd64` for registry indexes and
+multi-platform layouts.
+
 Run `gib build --help` for the full list of options.
 
 ```
-gib push <tarball>... <reference> [options]
+gib push <tarball-or-directory>... <reference> [options]
 ```
 
 | Option | Description |

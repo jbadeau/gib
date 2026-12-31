@@ -38,14 +38,19 @@ func entries(t *testing.T, file string) ([]string, map[string][]byte) {
 	}
 }
 
-func built(t *testing.T, format ImageFormat) string {
+func helloBuilder(t *testing.T) *ContainerBuilder {
 	t.Helper()
 	src := filepath.Join(t.TempDir(), "hello.txt")
 	require.NoError(t, os.WriteFile(src, []byte("hello"), 0o644))
 	l, err := NewFileEntriesLayerBuilder().SetName("app").AddEntry(src, "/app/hello.txt").Build()
 	require.NoError(t, err)
+	return FromScratch().AddFileEntriesLayer(l)
+}
+
+func built(t *testing.T, format ImageFormat) string {
+	t.Helper()
 	file := filepath.Join(t.TempDir(), "image.tar")
-	_, err = FromScratch().AddFileEntriesLayer(l).SetFormat(format).
+	_, err := helloBuilder(t).SetFormat(format).
 		Containerize(context.Background(), ToTar(file, WithTarImageName("acme/app:1")))
 	require.NoError(t, err)
 	return file

@@ -208,12 +208,11 @@ func TestConvert_BaseImageSchemes(t *testing.T) {
 		assert.ErrorContains(t, err, "Invalid image reference", image)
 	}
 
-	b, err := build("alpine:3.18")
-	require.NoError(t, err)
-	assert.Len(t, b.GetPlatforms(), 1, "a reference is built for the platforms named")
-	b, err = build("tar://base.tar")
-	require.NoError(t, err)
-	assert.Empty(t, b.GetPlatforms(), "Jib builds a tarball base for none of them")
+	for _, image := range []string{"alpine:3.18", "docker://alpine:3.18", "tar://base.tar", "oci://base"} {
+		b, err := build(image)
+		require.NoError(t, err)
+		assert.Equal(t, []gib.Platform{{Architecture: "arm64", OS: "linux"}}, b.GetPlatforms(), image)
+	}
 }
 
 // TestConvert_RegistryScratchIsScratch builds registry://scratch with no

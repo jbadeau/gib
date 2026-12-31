@@ -2,21 +2,20 @@ package gib
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// These are Jib's platform rules, from its PlatformChecker,
-// PullBaseImageStep and StepsRunner: what Jib builds, gib builds the
-// same; where Jib refuses, gib refuses with Jib's message.
 
 func scratchFor(platforms ...string) *ContainerBuilder {
 	b := FromScratch().SetEntrypoint("/app")
@@ -55,32 +54,30 @@ func TestPlatform_ATarballTargetTakesOnePlatform(t *testing.T) {
 	require.EqualError(t, err, "multi-platform image building not supported when building a local tar image")
 }
 
-func TestPlatform_ASingleImageBaseIsForOnePlatform(t *testing.T) {
-	base, err := tarOf(t, scratchFor("arm64"))
+func TestPlatform_SingleImageRequiresEveryRequestedPlatform(t *testing.T) {
+	dir := t.TempDir()
+	buildOCI(t, scratchFor("arm64"), dir)
+	tar, err := tarOf(t, scratchFor("arm64"))
 	require.NoError(t, err)
-
-	_, err = tarOf(t, FromImage(TarSource(base)).AddPlatform("arm64", "linux").AddPlatform("amd64", "linux"))
-	require.ErrorContains(t, err, "cannot build for multiple platforms since the base image '"+base+"' is not a manifest list.")
-}
-
-func TestPlatform_ASingleImageBaseOfAnotherNamedPlatformIsRefused(t *testing.T) {
-	base, err := tarOf(t, scratchFor("amd64"))
+	img, err := tarball.ImageFromPath(tar, nil)
 	require.NoError(t, err)
-
-	_, err = tarOf(t, FromImage(TarSource(base)).AddPlatform("arm64", "linux"))
-	require.ErrorContains(t, err, "the configured platform (arm64/linux) doesn't match the platform (amd64/linux) of the base image ("+base+")")
-}
-
-func TestPlatform_ASingleImageBaseIsKeptForTheDefaultPlatform(t *testing.T) {
-	base, err := tarOf(t, scratchFor("arm64"))
+	ref, err := name.ParseReference(serve(t) + "/acme/base:1")
 	require.NoError(t, err)
+	require.NoError(t, remote.Write(ref, img))
 
-	for _, b := range []*ContainerBuilder{FromImage(TarSource(base)), FromImage(TarSource(base)).AddPlatform("amd64", "linux")} {
-		file, err := tarOf(t, b.SetEntrypoint("/app"))
+	for _, source := range []ImageSource{RegistrySource(ref.Name()), TarSource(tar), OCISource(dir)} {
+		file, err := tarOf(t, FromImage(source))
 		require.NoError(t, err)
-		img, err := tarball.ImageFromPath(file, nil)
+		out, err := tarball.ImageFromPath(file, nil)
 		require.NoError(t, err)
-		assert.Equal(t, "linux/arm64", platformOf(t, img))
+		assert.Equal(t, "linux/arm64", platformOf(t, out))
+
+		_, err = tarOf(t, FromImage(source).AddPlatform("arm64", "linux").AddPlatform("amd64", "linux"))
+		require.ErrorContains(t, err, "linux/amd64")
+		_, err = tarOf(t, FromImage(source).AddPlatform("arm64", "windows"))
+		require.ErrorContains(t, err, "windows/arm64")
+		_, err = tarOf(t, FromImage(source).AddPlatform("amd64", "linux"))
+		require.ErrorContains(t, err, "linux/amd64")
 	}
 }
 
@@ -192,4 +189,51 @@ func TestPlatform_AMultiArchTarballBaseGivesEachPlatformItsImage(t *testing.T) {
 	m, err := idx.IndexManifest()
 	require.NoError(t, err)
 	assert.Len(t, m.Manifests, 2)
+}
+
+func TestPlatform_NestedIndexSelectsTheSameImagePackedOrUnpacked(t *testing.T) {
+	dir := t.TempDir()
+	built := buildOCI(t, scratchFor("amd64", "arm64"), dir)
+	idx, err := layout.ImageIndexFromPath(dir)
+	require.NoError(t, err)
+	child, err := idx.ImageIndex(built.Digest)
+	require.NoError(t, err)
+	m, err := child.IndexManifest()
+	require.NoError(t, err)
+	require.Len(t, m.Manifests, 2)
+	assert.Equal(t, types.OCIImageIndex, m.MediaType)
+	arm := WithIndexPlatforms(Platform{OS: "linux", Architecture: "arm64"})
+	for _, src := range []ImageSource{TarSource(tarDir(t, dir), arm), OCISource(dir, arm)} {
+		result := buildOCI(t, FromImage(src), t.TempDir())
+		assert.Equal(t, m.Manifests[1].Digest, result.Digest)
+	}
+}
+
+func TestPlatform_AttestationsDoNotCountAsAnotherPlatform(t *testing.T) {
+	dir := t.TempDir()
+	built := buildOCI(t, scratchFor("arm64"), dir)
+	idx := ociIndex(t, dir)
+	idx.Manifests = append(idx.Manifests, v1.Descriptor{
+		Digest: built.ImageID, MediaType: types.OCIManifestSchema1,
+		Platform:    &v1.Platform{OS: "unknown", Architecture: "unknown"},
+		Annotations: map[string]string{"vnd.docker.reference.type": "attestation-manifest"},
+	})
+	raw, err := json.Marshal(idx)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.json"), raw, 0o644))
+	for _, src := range []ImageSource{OCISource(dir), TarSource(tarDir(t, dir))} {
+		got := buildOCI(t, FromImage(src), t.TempDir())
+		assert.Equal(t, built.Digest, got.Digest)
+	}
+}
+
+func TestPlatform_NamedImagesOnDifferentPlatformsAreSelectable(t *testing.T) {
+	dir := t.TempDir()
+	buildOCI(t, scratchFor("amd64"), dir, WithImageName("app:amd64"))
+	arm := buildOCI(t, scratchFor("arm64"), dir, WithImageName("app:arm64"))
+	selectArm := WithIndexPlatforms(Platform{OS: "linux", Architecture: "arm64"})
+	for _, src := range []ImageSource{OCISource(dir, selectArm), TarSource(tarDir(t, dir), selectArm)} {
+		got := buildOCI(t, FromImage(src), t.TempDir())
+		assert.Equal(t, arm.Digest, got.Digest)
+	}
 }

@@ -21,9 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A build file's platforms leave a tarball base of one image alone, as
-// Jib's do: the image is built on it as it is.
-func TestABuildFilesPlatformsLeaveASingleImageTarballAlone(t *testing.T) {
+func TestBuildFileRejectsAnUnavailableDockerSavePlatform(t *testing.T) {
 	dir := t.TempDir()
 	img, err := random.Image(64, 1)
 	require.NoError(t, err)
@@ -38,26 +36,43 @@ func TestABuildFilesPlatformsLeaveASingleImageTarballAlone(t *testing.T) {
 	base := filepath.Join(dir, "base.tar")
 	require.NoError(t, tarball.WriteToFile(base, tag, img))
 
-	got := buildOn(t, dir, base, "arm64")
-
-	assert.Equal(t, "linux/amd64", got)
+	_, err = buildOn(t, dir, "tar://"+base, "arm64")
+	require.ErrorContains(t, err, "linux/arm64")
 }
 
-// A build file's platforms choose from a tarball base of several, an
-// OCI image layout with an index as apko writes one: each is built on
-// the index's image for it.
-func TestABuildFilesPlatformChoosesFromAMultiArchTarball(t *testing.T) {
-	dir := t.TempDir()
-	base := multiArch(t, dir, "amd64", "arm64")
-
-	for _, arch := range []string{"amd64", "arm64"} {
-		assert.Equal(t, "linux/"+arch, buildOn(t, dir, base, arch))
+func TestBuildFilePlatformsForPackedAndUnpackedLayouts(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		images          []string
+		requested, want string
+	}{
+		{"infer arm64", []string{"arm64"}, "", "arm64"},
+		{"match arm64", []string{"arm64"}, "arm64", "arm64"},
+		{"missing arm64", []string{"amd64"}, "arm64", ""},
+		{"missing amd64", []string{"arm64"}, "amd64", ""},
+		{"default amd64", []string{"arm64", "amd64"}, "", "amd64"},
+		{"missing s390x", []string{"amd64", "arm64"}, "s390x", ""},
+		{"select amd64", []string{"amd64", "arm64"}, "amd64", "amd64"},
+		{"select arm64", []string{"amd64", "arm64"}, "arm64", "arm64"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			layout, archive := multiArch(t, dir, test.images...)
+			for _, source := range []string{"tar://" + archive, "oci://" + layout} {
+				got, err := buildOn(t, dir, source, test.requested)
+				if test.want == "" {
+					require.ErrorContains(t, err, test.requested, source)
+					continue
+				}
+				require.NoError(t, err, source)
+				assert.Equal(t, "linux/"+test.want, got, source)
+			}
+		})
 	}
 }
 
-// multiArch writes an OCI image layout of one image per architecture,
-// tarred.
-func multiArch(t *testing.T, dir string, archs ...string) string {
+// multiArch returns the same OCI layout as a directory and a tarball.
+func multiArch(t *testing.T, dir string, archs ...string) (string, string) {
 	t.Helper()
 	idx := mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
 	for _, a := range archs {
@@ -72,57 +87,37 @@ func multiArch(t *testing.T, dir string, archs ...string) string {
 		idx = mutate.AppendManifests(idx, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: a}}})
 	}
 	lay := filepath.Join(dir, "layout")
-	p, err := layout.Write(lay, empty.Index)
+	_, err := layout.Write(lay, idx)
 	require.NoError(t, err)
-	m, err := idx.IndexManifest()
-	require.NoError(t, err)
-	for _, d := range m.Manifests {
-		img, err := idx.Image(d.Digest)
-		require.NoError(t, err)
-		require.NoError(t, p.AppendImage(img, layout.WithPlatform(*d.Platform)))
-	}
 	out := filepath.Join(dir, "base.tar")
 	f, err := os.Create(out)
 	require.NoError(t, err)
 	tw := tar.NewWriter(f)
-	require.NoError(t, filepath.Walk(lay, func(path string, fi os.FileInfo, err error) error {
-		if err != nil || fi.IsDir() {
-			return err
-		}
-		rel, err := filepath.Rel(lay, path)
-		if err != nil {
-			return err
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: 0o644, Size: int64(len(b))}); err != nil {
-			return err
-		}
-		_, err = tw.Write(b)
-		return err
-	}))
+	require.NoError(t, tw.AddFS(os.DirFS(lay)))
 	require.NoError(t, tw.Close())
 	require.NoError(t, f.Close())
-	return out
+	return lay, out
 }
 
-func buildOn(t *testing.T, dir, base, arch string) string {
+func buildOn(t *testing.T, dir, base, arch string) (string, error) {
 	t.Helper()
-	file := filepath.Join(dir, "jib.yaml")
-	require.NoError(t, os.WriteFile(file, []byte("apiVersion: jib/v1alpha1\nkind: BuildFile\nfrom:\n  image: tar://"+base+
-		"\n  platforms: [{architecture: "+arch+", os: linux}]\n"), 0o644))
-	spec, err := buildfile.Parse(file, nil)
+	yaml := "apiVersion: jib/v1alpha1\nkind: BuildFile\nfrom:\n  image: " + base + "\n"
+	if arch != "" {
+		yaml += "  platforms: [{architecture: " + arch + ", os: linux}]\n"
+	}
+	spec, err := buildfile.ParseBytes([]byte(yaml), nil)
 	require.NoError(t, err)
 	b, err := buildfile.Convert(spec, dir, nil)
 	require.NoError(t, err)
 	out := filepath.Join(t.TempDir(), "image.tar")
 	_, err = b.Containerize(context.Background(), gib.ToTar(out, gib.WithTarImageName("app")))
-	require.NoError(t, err)
+	if err != nil {
+		require.NoFileExists(t, out)
+		return "", err
+	}
 	built, err := tarball.ImageFromPath(out, nil)
 	require.NoError(t, err)
 	c, err := built.ConfigFile()
 	require.NoError(t, err)
-	return c.OS + "/" + c.Architecture
+	return c.OS + "/" + c.Architecture, nil
 }

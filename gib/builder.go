@@ -133,12 +133,9 @@ func (b *ContainerBuilder) AddPlatform(architecture, os string) *ContainerBuilde
 	return b
 }
 
-// targetPlatforms are the platforms images are built for: those named,
-// or linux/amd64, Jib's default, when none is.
+// Keep an omitted platform distinct from an explicit linux/amd64.
+// A single local base can supply its own default.
 func (b *ContainerBuilder) targetPlatforms() []v1.Platform {
-	if len(b.platforms) == 0 {
-		return []v1.Platform{{OS: "linux", Architecture: "amd64"}}
-	}
 	out := make([]v1.Platform, len(b.platforms))
 	for i, p := range b.platforms {
 		out[i] = v1.Platform{OS: p.OS, Architecture: p.Architecture}
@@ -240,12 +237,9 @@ func (b *ContainerBuilder) Containerize(ctx context.Context, target *Containeriz
 	}
 
 	// Determine media type
-	var mediaType types.MediaType
-	switch b.format {
-	case OCIFormat:
+	mediaType := types.DockerManifestSchema2
+	if b.format == OCIFormat || target.targetType == "oci" {
 		mediaType = types.OCIManifestSchema1
-	default:
-		mediaType = types.DockerManifestSchema2
 	}
 
 	req := build.Request{
