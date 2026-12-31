@@ -80,14 +80,10 @@ The image is loaded into the Docker daemon `DOCKER_HOST` names, as `docker load`
 ```sh
 gib build --target=oci://out/base --name=base:1
 gib build --from=oci://out/base --build-file=app.yaml --target=oci://out/app
-gib push out/app my-registry.example.com/my-app:1.4.0
 ```
 
-The `oci://` target always uses OCI media types, even if the build file
-defaults to Docker. Gib writes `oci-layout`, `index.json` and `blobs/` so caches can reuse
-individual blobs. Rebuilding the same tag keeps other tags and old blobs.
-If a build is interrupted, check that no writer is active before removing
-a leftover `index.json.lock`.
+The `oci://` target always writes OCI images. Rebuilding a tag keeps
+other tags and existing blobs.
 
 For `oci://` and `tar://` bases, `--platform` and `from.platforms` select
 among runnable images (default `linux/amd64`). A single image keeps its
@@ -97,23 +93,12 @@ own platform even if you request another.
 
 ```sh
 gib push my-image.tar my-registry.example.com/my-app:1.4.0
+gib push out/app my-registry.example.com/my-app:1.4.0
 ```
 
-`gib push` publishes an existing image and prints its digest on stdout.
-For an OCI directory or tarball it preserves the manifest and blob bytes.
-
-- **OCI image layout** (`index.json`, as `gib build`, `crane pull
-  --format=oci` or apko write): an `index.json` naming one image pushes
-  that image; one naming an index pushes the index, children and all.
-  Blobs are found by their content wherever the tarball keeps them, so
-  apko's tarball, whose `index.json` is itself the index of every
-  architecture it built, is pushed as that multi-arch index.
-- **docker-save archive** (`manifest.json` only): the config and layers
-  are pushed as they are, under the Docker schema 2 manifest describing
-  them, the manifest `crane push` or a registry pull of `docker load`'s
-  image would carry. An archive of compressed layers pushes those bytes;
-  one of uncompressed layers has them compressed first, so its digest is
-  that of the compressed image.
+`gib push` prints the published digest. It preserves OCI manifests and
+blobs, including multi-platform indexes. For Docker save archives, it
+creates a Docker schema 2 manifest and compresses any uncompressed layers.
 
 ### Push an image for each platform as one index
 
@@ -123,13 +108,9 @@ gib build --target=tar://arm64.tar --parameter=arch=arm64 --platform=linux/arm64
 gib push amd64.tar arm64.tar my-registry.example.com/my-app:1.4.0
 ```
 
-Jib lays the same layers on every platform it builds for, so an image
-whose layers differ by platform, a Go program linked for each, is built
-once per platform. Given tarballs or directories with one image each,
-`gib push` reads each platform from its image config and publishes the
-images in the order given. Docker images produce a Docker manifest list
-and OCI images produce an OCI index. Mixing formats or repeating a
-platform fails. The same images in the same order give the same digest.
+Pass one image per platform as a tarball or directory. Input order
+determines the order in the published index and affects its digest.
+Gib rejects duplicate platforms and mixed Docker and OCI formats.
 
 The destination must name a tag. If an input holds several tagged images,
 exactly one must match the destination repository.
@@ -314,10 +295,6 @@ result, err := builder.Containerize(
     gib.ToRegistry("my-registry.example.com/app:v1"),
 )
 ```
-
-For a directory, use `gib.ToOCI("out", gib.WithImageName("app:1"))` as
-the target. Use `gib.FromImage(gib.OCISource("out"))` to build on it.
-`Containerizer.Push` and `PushIndex` accept directory and tarball paths.
 
 Or build from an existing `jib.yaml`:
 
